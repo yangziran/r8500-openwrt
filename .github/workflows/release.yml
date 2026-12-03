@@ -17,9 +17,12 @@ name: Release R8500
 #     会因 tag 已存在而失败，先删旧 Release。
 #
 # 触发：
-#   * 推 tag 自动发布：r<N> 或 v*-r<N>（如 r25 / v25.12.6-r25）。发布号取 tag 里的
-#     r<N>，通道固定 releases+minimal，latest=25.12。
-#   * 手动：Actions → Release R8500 → Run workflow，可自选 suffix/channels/latest
+#   * 推 tag 自动发布，**24.10 与 25.12 各自独立发版**（发布号按分支走）：
+#       r24 / v24.10.8-r24  -> 只发 24.10，发布号 r24
+#       r25 / v25.12.6-r25  -> 只发 25.12，发布号 r25
+#     两个分支都发就两个 tag 都推（concurrency 里自动排队）。
+#     tag 触发的通道固定 releases+minimal；latest 只标 25.12，24.10 的 Release 不抢。
+#   * 手动：Actions → Release R8500 → Run workflow，可选分支 / 通道 / latest
 #     （需要 snapshots 通道等非默认组合时用）。
 
 on:
@@ -29,6 +32,11 @@ on:
       - 'v*-r[0-9]*'
   workflow_dispatch:
     inputs:
+      branch:
+        description: '发布哪个分支'
+        type: choice
+        options: ['both', '25.12', '24.10']
+        default: 'both'
       suffix:
         description: '发布号后缀，例如 r25（= r8500-defaults 的 PKG_RELEASE）'
         required: true
@@ -66,39 +74,51 @@ jobs:
     name: Plan channels
     runs-on: ubuntu-24.04
     outputs:
-      matrix: ${{ steps.m.outputs.matrix }}
+      matrix: ${{ steps.cfg.outputs.matrix }}
       suffix: ${{ steps.cfg.outputs.suffix }}
       latest: ${{ steps.cfg.outputs.latest }}
     steps:
-      # 手动触发用输入值；推 tag 触发时 inputs 为空，从 tag 名解析发布号
+      # 手动触发用输入值；推 tag 触发时 inputs 为空，从 tag 名解析发布号与分支
       - id: cfg
+        env:
+          IN_SUFFIX: ${{ inputs.suffix }}
+          IN_CHANNELS: ${{ inputs.channels }}
+          IN_LATEST: ${{ inputs.latest }}
+          IN_BRANCH: ${{ inputs.branch }}
         run: |
           set -euo pipefail
-          suffix="${{ inputs.suffix }}"
-          channels="${{ inputs.channels }}"
-          latest="${{ inputs.latest }}"
-          if [ -z "$suffix" ]; then
-            suffix=$(printf %s "${GITHUB_REF_NAME}" | sed -nE 's/^(v[0-9.]+-)?(r[0-9]+)$/\2/p')
+          tag="${GITHUB_REF_NAME}"
+          if [ -n "$IN_SUFFIX" ]; then
+            # 手动触发
+            suffix="$IN_SUFFIX"
+            latest="$IN_LATEST"
+            case "$IN_BRANCH" in
+              25.12|24.10) branches="\"$IN_BRANCH\"" ;;
+              *)           branches='["25.12","24.10"]' ;;
+            esac
+            case "$IN_CHANNELS" in
+              releases)         channels='["releases"]' ;;
+              releases+minimal) channels='["releases","minimal"]' ;;
+              *)                channels='["releases","minimal","snapshots"]' ;;
+            esac
+          else
+            # tag 触发：r<N> / v<version>-r<N>；24 系 tag 只发 24.10，25 系只发 25.12
+            suffix=$(printf %s "$tag" | sed -nE 's/^(v[0-9.]+-)?(r[0-9]+)$/\2/p')
             [ -n "$suffix" ] || {
-              echo "::error::tag 名须为 r<N> 或 v*-r<N>（如 r25 / v25.12.6-r25），实际：${GITHUB_REF_NAME}"
+              echo "::error::tag 名须为 r<N> 或 v*-r<N>（如 r24 / v24.10.8-r24 / r25 / v25.12.6-r25），实际：$tag"
               exit 1; }
-            channels="releases+minimal"
-            latest="25.12"
-            echo "::notice::tag 触发：suffix=$suffix channels=$channels latest=$latest"
+            case "$tag" in
+              v24.*|r24*) branches='["24.10"]' ;;
+              v25.*|r25*) branches='["25.12"]' ;;
+              *) echo "::error::无法从 tag 判断要发的分支（24 / 25）：$tag"; exit 1 ;;
+            esac
+            channels='["releases","minimal"]'
+            latest="25.12"     # latest 只给 25.12；24.10 的 Release 不标记 latest
+            echo "::notice::tag 触发：suffix=$suffix branches=$branches latest=$latest"
           fi
-          echo "suffix=$suffix"     >> "$GITHUB_OUTPUT"
-          echo "latest=$latest"     >> "$GITHUB_OUTPUT"
-          echo "CHANNELS=$channels" >> "$GITHUB_ENV"
-      - id: m
-        run: |
-          case "$CHANNELS" in
-            releases) ch='["releases"]' ;;
-            releases+minimal) ch='["releases","minimal"]' ;;
-            *) ch='["releases","minimal","snapshots"]' ;;
-          esac
-          python3 - "$ch" <<'PY' >> "$GITHUB_OUTPUT"
+          python3 - "$branches" "$channels" <<'PY' >> "$GITHUB_OUTPUT"
           import json, sys
-          ch = json.loads(sys.argv[1])
+          branches, channels = json.loads(sys.argv[1]), json.loads(sys.argv[2])
           # github.io 是规范地址；账号配置了用户级自定义域名时会 301 到
           # yangziran.com/r8500-openwrt（HTTPS 强制），OTA 客户端已支持跟随跳转
           pages = "https://yangziran.github.io/r8500-openwrt"
@@ -109,9 +129,11 @@ jobs:
           m = {"include": [{"branch": b, "channel": c,
                             "ota": ota(b, c),
                             "feeds": "latest" if c == "snapshots" else "locked"}
-                           for b in ["25.12", "24.10"] for c in ch]}
+                           for b in branches for c in channels]}
           print("matrix=" + json.dumps(m))
           PY
+          echo "suffix=$suffix" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.branch }} ${{ matrix.channel }}
