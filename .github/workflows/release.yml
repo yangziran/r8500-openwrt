@@ -68,6 +68,8 @@ jobs:
           python3 - "$ch" <<'PY' >> "$GITHUB_OUTPUT"
           import json, sys
           ch = json.loads(sys.argv[1])
+          # github.io 是规范地址；账号配置了用户级自定义域名时会 301 到
+          # yangziran.com/r8500-openwrt（HTTPS 强制），OTA 客户端已支持跟随跳转
           pages = "https://yangziran.github.io/r8500-openwrt"
           def ota(b, c):   # minimal 不带 OTA 页（客户端来自第三方 feed）
               if c == "minimal":
