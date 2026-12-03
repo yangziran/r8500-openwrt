@@ -10,24 +10,10 @@
 __pycache__/
 *.pyc
 /blobs.tar.gz
-/firmware/root*.squashfs
-/firmware/4366b1.ipk
+/firmware/
 
-# The 19.4 MB final .chk stays a LOCAL backup (and the source for
-# extract_blobs.py). CI does not need it: the blobs are supplied separately.
-/firmware/*.chk
-
-# Proprietary Broadcom blobs: ignored by default so a public repo can never
-# accidentally redistribute them.
-#   private repo -> git add -f package/r8500-firmware/files/lib/firmware/brcm/*.bin
-#   public repo  -> keep them ignored; commit only blobs.tar.gz.gpg and set
-#                   the BLOB_PASSPHRASE secret. The workflow also has a guard
-#                   that rejects plaintext blobs in public repos.
+# Proprietary Broadcom board firmware: plaintext redistribution is not
+# permitted, so plaintext .bin files are never committed. The repo carries
+# them only as blobs.tar.gz.gpg, which CI decrypts at build time; the
+# workflow also fails the build if plaintext blobs are ever checked in.
 package/r8500-firmware/files/lib/firmware/brcm/*.bin
-
-# 个人版镜像私有配置（SSID/密码/root 哈希/ZeroTier 身份）——绝不提交
-/private/
-# 本地产出的镜像目录（含个人版 .chk，内嵌私有配置）——绝不提交
-/images/
-# tools/make-backup.sh 的备份包（含 private/ 与 SSH 私钥）——绝不提交
-/backup/

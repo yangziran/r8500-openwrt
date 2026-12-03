@@ -3,14 +3,14 @@ name: Release R8500
 # 公开发布：按通道 × 分支并行编译通用版 → 各建 GitHub Release → 生成在线升级清单
 # → 发布 GitHub Pages 下载站。
 #
-# 通道（CHANNEL，见 build.sh 与 docs/发布与在线升级方案.md）：
+# 通道（CHANNEL，见 build.sh 与 README）：
 #   releases   基于 OpenWrt 最新 Releases tag 编译，含全部第三方包，带 OTA（推荐）
 #   minimal    同一 tag，THIRD_PARTY=0：无第三方插件，也不带 OTA 页（升级靠手动刷机）
 #   snapshots  基于 openwrt-24.10 / openwrt-25.12 分支尖端编译（开发版，未真机回归，
 #              默认不发布；channels 选 releases+minimal+snapshots 才包含）
 #
 # 前置条件：
-#   * 仓库是 public（Releases 资产需要不登录就能下载；Actions 也不占私有仓额度）
+#   * 仓库是 public（Releases 资产需要不登录就能下载）
 #   * Secret BLOB_PASSPHRASE = 解开 blobs.tar.gz.gpg 的口令
 #   * Settings → Pages → Source 选 "GitHub Actions"（configure-pages 会自动尝试开启）
 #   * suffix 与 package/r8500-defaults/Makefile 的 PKG_RELEASE 一致；同 tag 重复发布
@@ -110,7 +110,7 @@ jobs:
           set -euo pipefail
           if [ -f "$BLOBS/brcmfmac4366b-pcie.netgear,r8500.bin" ] &&
              [ -f "$BLOBS/brcmfmac4366c-pcie.netgear,r8500.bin" ]; then
-            echo "::notice::blobs already present (private-repo mode)"
+            echo "::notice::blobs already present"
             exit 0
           fi
           [ -f blobs.tar.gz.gpg ] || { echo "::error::missing blobs.tar.gz.gpg"; exit 1; }

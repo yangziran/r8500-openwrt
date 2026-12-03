@@ -1,6 +1,6 @@
 name: Check config
 
-# 公开发布仓的轻量检查：push 后只验证 defconfig 能保住 R8500 profile 与本地包，
+# 轻量检查：push 后只验证 defconfig 能保住 R8500 profile 与本地包，
 # 不编译。完整编译与发布走 release.yml（手动触发）。
 
 on:

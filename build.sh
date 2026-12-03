@@ -59,7 +59,7 @@ SEED="${SEED:-$ROOT/r8500.seed}"
 BLOBS="$ROOT/package/r8500-firmware/files/lib/firmware/brcm"
 MAKEFILE="$SRC/target/linux/bcm53xx/image/Makefile"
 
-# Release channel (see docs/发布与在线升级方案.md):
+# Release channel (see README):
 #   releases   (default) build from the OpenWrt release tag, all third-party
 #              packages, OTA page on when OTA_URL is given
 #   minimal    same tag, THIRD_PARTY=0: no third-party feeds/plugins and no
@@ -474,6 +474,8 @@ done
 # that already have a symlink, so a stale link (e.g. luci-app-zerotier linked
 # from small before the zerotier_luci feed was ever added) would shadow the
 # higher-priority feed forever.
+# 全新 clone（CI）没有 package/feeds 目录，先建出来否则 find 非零退出
+mkdir -p "$SRC/package/feeds"
 find "$SRC/package/feeds" -mindepth 2 -maxdepth 2 -type l -delete
 ./scripts/feeds install -a
 # Rolling Go packages (mosdns, v2ray-plugin, ...) raise their go.mod past the
