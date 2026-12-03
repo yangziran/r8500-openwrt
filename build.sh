@@ -631,6 +631,15 @@ patch_ctrl small luci-app-wolplus luci-app-wolplus/luasrc/controller/wolplus.lua
   -e 's/_("Wake on LAN"), 95)/_("Wake on LAN"), 82)/' -- '_("Wake on LAN"), 82)' 'Wake on LAN order'
 patch_ctrl small luci-app-diskman other/luci-app-diskman/luasrc/controller/diskman.lua \
   -e 's/_("Disk Man"), 55)/_("Disk Man"), 51)/' -- '_("Disk Man"), 51)' 'DiskMan next to Mount Points'
+# vlmcsd 上游版本 "svn1113" 以字母开头：25.12 的 apk 打包直接拒收
+# （ERROR: package version is invalid；24.10 的 opkg 无此校验、minimal 不装
+# 第三方，所以只有 25.12 releases 会撞上）。历史产物 vlmcsd-1113-r3.apk 证明
+# 纯数字版本可用。版本只进 apk 元数据：下载 URL 行锚定回字面 svn1113，
+# tarball 与 PKG_HASH 均不变。
+patch_ctrl small vlmcsd vlmcsd/Makefile \
+  -e '/codeload.github.com\/Wind4/s/\$(PKG_VERSION)/svn1113/' \
+  -e 's/^PKG_VERSION:=svn1113$/PKG_VERSION:=1113/' \
+  -- 'PKG_VERSION:=1113' 'vlmcsd version for apk'
 # vlmcsd 的出厂 uci-defaults 会往 WAN zone 加一条 tcp/1688 ACCEPT。本项目不运行
 # KMS，这条规则既无用又把端口暴露在公网；首启脚本也会清旧配置里的同名规则。
 patch_ctrl small luci-app-vlmcsd other/lean/luci-app-vlmcsd/root/etc/uci-defaults/luci-vlmcsd \
