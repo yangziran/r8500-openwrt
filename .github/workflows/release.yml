@@ -116,7 +116,7 @@ jobs:
           [ -f blobs.tar.gz.gpg ] || { echo "::error::missing blobs.tar.gz.gpg"; exit 1; }
           [ -n "$BLOB_PASSPHRASE" ] || { echo "::error::BLOB_PASSPHRASE secret missing"; exit 1; }
           printf '%s' "$BLOB_PASSPHRASE" | gpg --batch --yes \
-            --pinentry-mode loopback --passphrase-fd 0 -d blobs.tar.gz.gpg | tar xzf - -C .
+            --pinentry-mode loopback --passphrase-fd 0 -d blobs.tar.gz.gpg | tar xzf - -C "$BLOBS"
           test -f "$BLOBS/brcmfmac4366b-pcie.netgear,r8500.bin"
 
       # 公开 runner 只有 14 GB 根盘：删预装 SDK，把 /mnt 与根盘合成一个 LVM 卷
