@@ -1,0 +1,12 @@
+#!/bin/sh
+# 兜底：uci-defaults 运行时 wireless 配置还没生成的话，等第一个射频出现时
+# 再启用。与 uci-defaults 用同一个 /etc/.r8500-wifi-on 标记，谁先成功谁生效。
+
+[ "${ACTION}" = "add" ] || exit 0
+[ -e /etc/.r8500-wifi-on ] && exit 0
+
+if . /lib/r8500-wifi.sh && r8500_wifi_enable; then
+	touch /etc/.r8500-wifi-on
+	logger -t r8500-defaults "Wi-Fi radios enabled (first boot, hotplug path)"
+fi
+exit 0

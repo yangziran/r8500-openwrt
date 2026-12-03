@@ -1,0 +1,8 @@
+# r8500-self-build 第三方 feed 锁定文件   格式：<名> <仓库> <分支> <commit> <锁定日期>
+#
+# 默认（FEEDS=locked）按此处的 commit 下载 tarball，源码逐字节相同 → 产物可复现。
+# 升级：FEEDS=latest bash build.sh  解析分支最新 commit、下载并回写本文件（git diff 可审计、可回滚）。
+# 这三个 commit 即 2026-12-01 v10 四份镜像的实际构建状态（已与 GitHub tree 逐文件比对）。
+mosdns_luci   sbwml/luci-app-mosdns      v5      a8a6caffe04167dbb17407a63463eb4ce7243873  2026-12-02
+zerotier_luci zhengmz/luci-app-zerotier  master  e35ead533d78f58203126693accd04f0d83c7f4b  2026-12-02
+small         kenzok8/small-package      main    81080a601da024a7a1228a81a0b7c4675988b611  2026-12-02

@@ -1,0 +1,115 @@
+# Minimal .config seed for a self-maintained Netgear R8500 image.
+# Shared by BRANCH=24.10 (stable) and BRANCH=25.12 (experimental) in build.sh.
+#
+# Do NOT copy cooluc's config.buildinfo: that is a buildbot .config with 432
+# CONFIG_PACKAGE lines, CONFIG_ALL_KMODS=y / ALL_NONSHARED / DEVEL / CCACHE and
+# several third-party feeds. It will not fit the 128 MiB NAND. Add packages
+# one at a time and re-check the image size after every addition.
+#
+# The R8500 device definition, DTS, USB PHY modules and 4366 package set are
+# byte-identical between the two branches (verified 2026-11-06). Differences
+# that matter at runtime: kernel 6.6 -> 6.12, opkg/.ipk -> apk/.apk,
+# linux-firmware 20241110 -> 20260221. Our board-specific *.netgear,r8500.bin
+# blobs take precedence over the generic ones, so the firmware bump is moot.
+#
+# MODE=initramfs appends CONFIG_TARGET_ROOTFS_INITRAMFS=y to this seed.
+
+CONFIG_TARGET_bcm53xx=y
+CONFIG_TARGET_bcm53xx_generic=y
+CONFIG_TARGET_bcm53xx_generic_DEVICE_netgear_r8500=y
+
+# Image names carry the release tag (24.10.8 / 25.12.6), like upstream images.
+# VERSION_NUMBER itself comes from each tree's include/version.mk.
+CONFIG_IMAGEOPT=y
+CONFIG_VERSIONOPT=y
+CONFIG_VERSION_FILENAMES=y
+
+CONFIG_PACKAGE_luci=y
+
+# 简体中文翻译：这个符号会为每个已安装的 LuCI app 自动选中 luci-i18n-*-zh-cn
+CONFIG_LUCI_LANG_zh_Hans=y
+
+# 首次启动默认值（本地包，见 package/r8500-defaults）：
+# 中文界面、发行版软件源换国内镜像、LAN 改 192.168.2.1、无线默认开启、
+# 上级同网段时自动挪 LAN（192.168.2.1 -> 192.168.30.1）
+CONFIG_PACKAGE_r8500-defaults=y
+
+# ---- 第三方软件（一）：官方 feed 里就有的 LuCI 应用（24.10 / 25.12 都有）----
+CONFIG_PACKAGE_luci-app-filemanager=y
+CONFIG_PACKAGE_luci-app-ddns=y
+CONFIG_PACKAGE_luci-app-upnp=y
+# samba4 的 host 工具在新版 glibc（>=2.42，memset_explicit 冲突）下编译失败，
+# 统一用内核级轻量方案 ksmbd（SMB 共享，官方源，无 host 构建）
+CONFIG_PACKAGE_luci-app-ksmbd=y
+CONFIG_PACKAGE_ksmbd-server=y
+CONFIG_PACKAGE_luci-app-ttyd=y
+CONFIG_PACKAGE_luci-app-nlbwmon=y
+CONFIG_PACKAGE_luci-app-frpc=y
+CONFIG_PACKAGE_luci-app-commands=y
+CONFIG_PACKAGE_luci-app-package-manager=y
+# 不装 luci-app-watchcat（watchcat）：出厂配置是 ping 不通 8.8.8.8 满 6 小时就重启整机，
+# 且 init 不看 enabled 开关；在 ICMP 无回应的双 NAT 上游下会周期性重启，真机实测制造断网
+# 不装 luci-app-attendedsysupgrade：自构建固件若点“在线升级”会刷入官方 ASU 镜像，
+# 丢失板级 blob 与默认值（WiFi 全废）；软件更新走源码重新构建
+# ZeroTier 守护进程在官方 packages feed（LuCI 界面来自第三方 feed，见 r8500.packages）
+CONFIG_PACKAGE_zerotier=y
+
+# 内核增强（cooluc 同款）：BTF 类型信息 + ftrace，oaf/追踪工具依赖
+# 注意 REDUCED 默认 y 会卡死 BTF 的 depends，必须显式关闭
+# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
+CONFIG_KERNEL_DEBUG_INFO=y
+CONFIG_KERNEL_DEBUG_INFO_BTF=y
+CONFIG_KERNEL_DEBUG_INFO_BTF_MODULES=y
+CONFIG_KERNEL_FTRACE=y
+
+# Web 服务器换成 nginx（cooluc 同款）：官方 luci-nginx 套件，PKG_PROVIDES:=luci-ssl-nginx
+# CONFIG_PACKAGE_luci is not set
+CONFIG_PACKAGE_luci-nginx=y
+
+# zram 压缩交换（官方包）：R8500 实为 512MB 内存，默认值按旧固件习惯设 122MB/zstd，
+# 给 xray/mosdns 等常驻进程留出余量；非刚需，可在 系统 页面调整
+CONFIG_PACKAGE_zram-swap=y
+
+# passwall 要求 dnsmasq-full（ipset/nft 集成）。dnsmasq-full 自带
+# PROVIDES:=dnsmasq，直接替换基础系统默认的 dnsmasq，避免双包文件冲突
+# CONFIG_PACKAGE_dnsmasq is not set
+CONFIG_PACKAGE_dnsmasq-full=y
+
+# 瘦身：cooluc 同款不含 sing-box（协议子集由 xray 覆盖），省 ~15MB 安装包
+# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_SingBox is not set
+
+# Wireless: blobs come from our local package/r8500-firmware. DEVICE_PACKAGES
+# still pulls in the stock brcmfmac-firmware-4366b1/c0-pcie (bare .bin only,
+# no NVRAM/CLM), but brcmfmac prefers the board-specific names.
+CONFIG_PACKAGE_r8500-firmware=y
+CONFIG_PACKAGE_kmod-brcmfmac=y
+CONFIG_PACKAGE_wpad-basic-mbedtls=y
+CONFIG_PACKAGE_nvram=y
+CONFIG_PACKAGE_iwinfo=y
+
+# USB: VBUS fix landed upstream 2024-04; keep the modules explicit.
+CONFIG_PACKAGE_kmod-usb2=y
+CONFIG_PACKAGE_kmod-usb3=y
+CONFIG_PACKAGE_kmod-usb-ohci=y
+CONFIG_PACKAGE_kmod-phy-bcm-ns-usb2=y
+CONFIG_PACKAGE_kmod-phy-bcm-ns-usb3=y
+
+# 排障/测试工具（都很小，不常驻）：ethtool 网口诊断；drill 是 dig 的轻量替代（busybox 的
+# nslookup 太弱）；iperf3 测吞吐；tcpdump 抓包（换到没外网的上级时才需要，那时装不了包）
+CONFIG_PACKAGE_ethtool=y
+CONFIG_PACKAGE_drill=y
+CONFIG_PACKAGE_iperf3=y
+# tcpdump：打进镜像而不是事后安装——换到没有外网的上级时（例如运营商网关限制了这台设备）
+# 才需要抓包，而那时已经装不了包；98-r8500-wandiag 的体检也依赖它
+CONFIG_PACKAGE_tcpdump=y
+# USB 存储：ext4 / exfat / ntfs3 / vfat / btrfs 文件系统（exfat/ntfs3/btrfs 已由 diskman 带入），
+# block-mount 让「系统 → 挂载点」页面出现并能开机自动挂载；uas 让 USB3 硬盘跑满速
+CONFIG_PACKAGE_kmod-fs-ext4=y
+CONFIG_PACKAGE_kmod-usb-storage=y
+CONFIG_PACKAGE_kmod-usb-storage-uas=y
+CONFIG_PACKAGE_block-mount=y
+# USB 无线网卡支持：R8500 用的是 PCIe 网卡，这个选项只会多带 0.7 MB 的
+# USB 无线网卡固件（brcmfmac-firmware-usb）
+# CONFIG_BRCMFMAC_USB is not set
+CONFIG_PACKAGE_dropbear=y
+CONFIG_PACKAGE_uboot-envtools=y

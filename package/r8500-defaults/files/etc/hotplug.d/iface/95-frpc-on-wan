@@ -1,0 +1,14 @@
+#!/bin/sh
+# WAN 连上后把 frpc 拉起来。
+# frpc 在开机 S99 阶段启动，若那时 DNS/出口还没就绪，登录连续失败 5 次会被
+# procd 永久放弃（crash loop），之后不再重试——表现就是"frp 没启动"。
+# 这里在 wan ifup 后延迟 15 秒重启它；仅在 frpc 服务处于启用状态时生效，
+# 在 LuCI「系统 → 启动项」里禁用 frpc 即可关闭本行为。
+
+[ "$ACTION" = "ifup" ] && [ "$INTERFACE" = "wan" ] || exit 0
+[ -f /etc/config/frpc ] && [ -x /etc/init.d/frpc ] || exit 0
+/etc/init.d/frpc enabled || exit 0
+[ "$(uci -q get frpc.common.server_addr)" = "127.0.0.1" ] && exit 0
+
+( sleep 15; /etc/init.d/frpc restart ) >/dev/null 2>&1 &
+exit 0

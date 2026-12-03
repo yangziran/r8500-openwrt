@@ -1,0 +1,35 @@
+#!/bin/sh
+# WAN 连上 20 秒后做一轮只读连通性体检，结果写到 /tmp/r8500-wandiag.log。
+# 只观察、不改任何状态：换一个上级（比如把路由器搬回家）后，不用敲命令就有现场可查。
+
+[ "$ACTION" = "ifup" ] && [ "$INTERFACE" = "wan" ] || exit 0
+
+(
+	sleep 20
+	L=/tmp/r8500-wandiag.log
+	gw=$(ip -4 route show default | awk '/^default/{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
+	{
+		echo "== $(date) WAN 体检 =="
+		ifstatus wan 2>/dev/null | grep -E '"(up|uptime|address|gwaddr)"' | tr -d '\t' | head -6
+		echo "--- 路由"; ip -4 route | head -4
+		echo "--- IPv6 路由"; ip -6 route show default | head -2
+		echo "--- wan6 委派前缀"; ifstatus wan6 2>/dev/null | grep -A2 '"ipv6-prefix"' | tr -d '\t' | head -3
+		echo "--- 内网 IPv6 模式"; echo "ra=$(uci -q get dhcp.lan.ra) dhcpv6=$(uci -q get dhcp.lan.dhcpv6) ndp=$(uci -q get dhcp.lan.ndp)"
+		echo "--- ping6 2400:3200::1"; ping -6 -c2 -W2 2400:3200::1 2>&1 | tail -1
+		echo "--- ping 网关 $gw"; ping -c2 -W2 "$gw" 2>&1 | tail -2
+		echo "--- ping 223.5.5.5"; ping -c2 -W2 223.5.5.5 2>&1 | tail -2
+		echo "--- TCP 网关管理页（路由器自己发起、第一跳）"; curl -s -m 5 -o /dev/null -w "gw http:%{http_code}\n" "http://$gw/"
+		echo "--- TCP 公网"; curl -s -m 6 -o /dev/null -w "223.5.5.5 https:%{http_code}\n" https://223.5.5.5/
+		echo "--- DNS"; nslookup baidu.com 119.29.29.29 2>&1 | grep -E 'Address|timed|can' | tail -2
+		echo "--- traceroute"; traceroute -n -m 4 -w 1 -q 1 223.5.5.5 2>&1 | tail -4
+		echo "--- WAN 口抓包（SYN 与回应，6 秒）"
+		if command -v tcpdump >/dev/null 2>&1; then
+			tcpdump -i wan -nn -c 12 'tcp[tcpflags] & tcp-syn != 0 or icmp' >/tmp/r8500-wandiag.cap 2>/dev/null &
+			sleep 1; curl -s -m 5 -o /dev/null https://223.5.5.5/; ping -c1 -W2 223.5.5.5 >/dev/null 2>&1
+			sleep 6; cat /tmp/r8500-wandiag.cap
+		else
+			echo "tcpdump 未安装"
+		fi
+	} > "$L" 2>&1
+) >/dev/null 2>&1 &
+exit 0

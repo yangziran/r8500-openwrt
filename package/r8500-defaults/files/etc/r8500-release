@@ -1,0 +1,11 @@
+# R8500 自构建固件的版本戳。build.sh 每次构建都会重写本文件；这里的值只是占位，
+# 保证单独编译 r8500-defaults 包时 Makefile 不会因为缺文件而失败。
+#   BUILD_DATE     构建时刻（epoch 秒），「系统 → 在线升级」用它和清单里的 build_date 比较
+#   R8500_RELEASE  r8500-defaults 的 PKG_RELEASE，例如 r25
+#   R8500_BRANCH   openwrt 分支：24.10 / 25.12
+#   R8500_VARIANT  universal（通用版）/ personal（个人版）
+# 注意：不要把本文件加进 sysupgrade 的保留列表，否则升级后 BUILD_DATE 还是旧值。
+BUILD_DATE=0
+R8500_RELEASE=r25
+R8500_BRANCH=unknown
+R8500_VARIANT=unknown

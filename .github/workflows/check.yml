@@ -1,0 +1,76 @@
+name: Check config
+
+# 公开发布仓的轻量检查：push 后只验证 defconfig 能保住 R8500 profile 与本地包，
+# 不编译。完整编译与发布走 release.yml（手动触发）。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'r8500.seed'
+      - 'r8500.packages'
+      - 'build.sh'
+      - 'package/**'
+      - '.github/workflows/check.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: r8500-check
+  cancel-in-progress: true
+
+env:
+  BUILD_DEPS: >-
+    build-essential clang flex bison g++ gawk gcc-multilib g++-multilib
+    gettext git libncurses-dev libssl-dev libelf-dev zlib1g-dev
+    python3 python3-setuptools python3-pip rsync swig unzip file wget ccache
+    qemu-utils subversion
+  BLOBS: package/r8500-firmware/files/lib/firmware/brcm
+
+jobs:
+  check:
+    name: Check config (${{ matrix.branch }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: ['24.10', '25.12']
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Reject plaintext blobs in a public repo
+        if: ${{ !github.event.repository.private }}
+        run: |
+          mapfile -t found < <(find "$BLOBS" -type f -name '*.bin' 2>/dev/null || true)
+          if [ ${#found[@]} -gt 0 ]; then
+            echo "::error::Public repo must not contain the proprietary .bin files."
+            printf '  leaked: %s\n' "${found[@]}"
+            echo "Use blobs.tar.gz.gpg + BLOB_PASSPHRASE instead."
+            exit 1
+          fi
+
+      - name: Prepare proprietary blobs
+        env:
+          BLOB_PASSPHRASE: ${{ secrets.BLOB_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          [ -f "$BLOBS/brcmfmac4366b-pcie.netgear,r8500.bin" ] && exit 0
+          [ -f blobs.tar.gz.gpg ] || { echo "::error::missing blobs.tar.gz.gpg"; exit 1; }
+          [ -n "$BLOB_PASSPHRASE" ] || { echo "::error::BLOB_PASSPHRASE secret missing"; exit 1; }
+          printf '%s' "$BLOB_PASSPHRASE" | gpg --batch --yes \
+            --pinentry-mode loopback --passphrase-fd 0 -d blobs.tar.gz.gpg | tar xzf - -C .
+          test -f "$BLOBS/brcmfmac4366b-pcie.netgear,r8500.bin"
+          echo "::notice::blobs decrypted"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y $BUILD_DEPS
+
+      - name: Check that defconfig keeps the R8500 profile
+        run: |
+          git config --global user.name 'actions'
+          git config --global user.email 'action@github.com'
+          CHECK_ONLY=1 BRANCH=${{ matrix.branch }} bash build.sh

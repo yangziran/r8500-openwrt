@@ -1,0 +1,403 @@
+{
+	"_comment": "r8500 menu order overrides (generated). LuCI merges menu.d/*.json in filename order; a later file overrides 'order' for the same path AND re-evaluates node.satisfied from ITS OWN depends - so every entry here must carry the app's original depends verbatim, otherwise conditionally-hidden pages would appear. Entries defined by Lua controllers are NOT here (they merge after JSON); build.sh seds their order. Menu titles may also be normalised here (shown verbatim when no catalog translates them). 后加组件/主题的 JSON 菜单项（argon-config、switch、iptables）也在这里显式排序。",
+	"admin/network/dhcp": {
+		"order": 20,
+		"depends": {
+			"acl": [
+				"luci-mod-network-dhcp"
+			],
+			"fs": [
+				{
+					"/usr/sbin/odhcpd": "executable"
+				},
+				{
+					"/usr/sbin/dnsmasq": "executable"
+				}
+			],
+			"uci": {
+				"dhcp": true
+			}
+		}
+	},
+	"admin/network/diagnostics": {
+		"order": 50,
+		"depends": {
+			"acl": [
+				"luci-mod-network-diagnostics"
+			]
+		}
+	},
+	"admin/network/dns": {
+		"order": 25,
+		"depends": {
+			"acl": [
+				"luci-mod-network-dns"
+			],
+			"fs": {
+				"/usr/sbin/dnsmasq": "executable"
+			},
+			"uci": {
+				"dhcp": true
+			}
+		}
+	},
+	"admin/network/firewall": {
+		"order": 40,
+		"depends": {
+			"acl": [
+				"luci-app-firewall"
+			],
+			"fs": {
+				"/sbin/fw3": "executable"
+			},
+			"uci": {
+				"firewall": true
+			}
+		}
+	},
+	"admin/network/network": {
+		"order": 10,
+		"depends": {
+			"acl": [
+				"luci-mod-network-config"
+			]
+		}
+	},
+	"admin/network/routes": {
+		"order": 30,
+		"depends": {
+			"acl": [
+				"luci-mod-network-config"
+			]
+		}
+	},
+	"admin/network/wireless": {
+		"order": 15,
+		"depends": {
+			"acl": [
+				"luci-mod-network-config"
+			],
+			"uci": {
+				"wireless": {
+					"@wifi-device": true
+				}
+			}
+		}
+	},
+	"admin/services/airconnect": {
+		"order": 81,
+		"depends": {
+			"acl": [
+				"luci-app-airconnect"
+			],
+			"uci": {
+				"airconnect": true
+			}
+		}
+	},
+	"admin/services/ddns": {
+		"order": 30,
+		"depends": {
+			"acl": [
+				"luci-app-ddns"
+			]
+		}
+	},
+	"admin/services/frpc": {
+		"order": 20,
+		"depends": {
+			"acl": [
+				"luci-app-frpc"
+			]
+		},
+		"title": "FRP 客户端"
+	},
+	"admin/services/mosdns": {
+		"order": 10,
+		"depends": {
+			"acl": [
+				"luci-app-mosdns"
+			],
+			"uci": {
+				"mosdns": true
+			}
+		}
+	},
+	"admin/services/nlbw": {
+		"order": 50,
+		"depends": {
+			"acl": [
+				"luci-app-nlbwmon"
+			],
+			"uci": {
+				"nlbwmon": true
+			}
+		}
+	},
+	"admin/services/upnp": {
+		"order": 40,
+		"depends": {
+			"acl": [
+				"luci-app-upnp"
+			],
+			"uci": {
+				"upnpd": true
+			}
+		}
+	},
+	"admin/status/channel_analysis": {
+		"order": 3,
+		"depends": {
+			"acl": [
+				"luci-mod-status-channel_analysis"
+			],
+			"uci": {
+				"wireless": {
+					"@wifi-device": true
+				}
+			}
+		}
+	},
+	"admin/status/logs": {
+		"order": 6,
+		"depends": {
+			"acl": [
+				"luci-mod-status-logs"
+			]
+		}
+	},
+	"admin/status/nftables": {
+		"order": 5,
+		"depends": {
+			"acl": [
+				"luci-mod-status-firewall"
+			],
+			"fs": {
+				"/usr/sbin/nft": "executable"
+			}
+		}
+	},
+	"admin/status/overview": {
+		"order": 1,
+		"depends": {
+			"acl": [
+				"luci-mod-status-index"
+			]
+		}
+	},
+	"admin/status/processes": {
+		"order": 7,
+		"depends": {
+			"acl": [
+				"luci-mod-status-processes"
+			]
+		}
+	},
+	"admin/status/realtime": {
+		"order": 2,
+		"depends": {
+			"acl": [
+				"luci-mod-status-realtime"
+			]
+		}
+	},
+	"admin/status/routes": {
+		"order": 4,
+		"depends": {
+			"acl": [
+				"luci-mod-status-routes"
+			],
+			"fs": [
+				{
+					"/usr/libexec/ip-tiny": "absent",
+					"/usr/libexec/ip-full": "absent"
+				}
+			]
+		}
+	},
+	"admin/status/routesj": {
+		"order": 4,
+		"depends": {
+			"acl": [
+				"luci-mod-status-routes-json"
+			],
+			"fs": [
+				{
+					"/usr/libexec/ip-tiny": "executable"
+				},
+				{
+					"/usr/libexec/ip-full": "executable"
+				}
+			]
+		}
+	},
+	"admin/system/admin": {
+		"order": 2,
+		"depends": {
+			"acl": [
+				"luci-mod-system-config",
+				"luci-mod-system-ssh"
+			]
+		}
+	},
+	"admin/system/commands": {
+		"order": 70,
+		"depends": {
+			"acl": [
+				"luci-app-commands"
+			]
+		}
+	},
+	"admin/system/crontab": {
+		"order": 31,
+		"depends": {
+			"acl": [
+				"luci-mod-system-cron"
+			]
+		}
+	},
+	"admin/system/filemanager": {
+		"order": 20,
+		"depends": {
+			"acl": [
+				"luci-app-filemanager"
+			]
+		}
+	},
+	"admin/system/flash": {
+		"order": 40,
+		"depends": {
+			"acl": [
+				"luci-mod-system-flash"
+			]
+		}
+	},
+	"admin/system/ksmbd": {
+		"order": 52,
+		"depends": {
+			"acl": [
+				"luci-app-ksmbd"
+			],
+			"uci": {
+				"ksmbd": true
+			}
+		}
+	},
+	"admin/system/leds": {
+		"order": 60,
+		"depends": {
+			"acl": [
+				"luci-mod-system-config"
+			],
+			"fs": {
+				"/sys/class/leds": "directory"
+			}
+		}
+	},
+	"admin/system/mounts": {
+		"order": 50,
+		"depends": {
+			"acl": [
+				"luci-mod-system-mounts"
+			],
+			"fs": {
+				"/sbin/block": "executable"
+			}
+		}
+	},
+	"admin/system/package-manager": {
+		"order": 10,
+		"depends": {
+			"acl": [
+				"luci-app-package-manager"
+			]
+		}
+	},
+	"admin/system/reboot": {
+		"order": 99,
+		"depends": {
+			"acl": [
+				"luci-mod-system-reboot"
+			]
+		}
+	},
+	"admin/system/startup": {
+		"order": 30,
+		"depends": {
+			"acl": [
+				"luci-mod-system-init"
+			]
+		}
+	},
+	"admin/system/system": {
+		"order": 1,
+		"depends": {
+			"acl": [
+				"luci-mod-system-config"
+			]
+		}
+	},
+	"admin/system/ttyd": {
+		"order": 3,
+		"depends": {
+			"acl": [
+				"luci-app-ttyd"
+			],
+			"uci": {
+				"ttyd": true
+			}
+		}
+	},
+	"admin/vpn": {
+		"depends": {
+			"fs": {
+				"/nonexistent/r8500-no-vpn-menu": "file"
+			}
+		}
+	},
+	"admin/system/argon-config": {
+		"order": 89,
+		"depends": {
+			"acl": [
+				"luci-app-argon-config"
+			],
+			"uci": {
+				"argon": true
+			}
+		}
+	},
+	"admin/network/switch": {
+		"order": 18,
+		"depends": {
+			"acl": [
+				"luci-mod-network-config"
+			],
+			"fs": {
+				"/sbin/swconfig": "executable"
+			},
+			"uci": {
+				"network": {
+					"@switch": true
+				}
+			}
+		}
+	},
+	"admin/status/iptables": {
+		"order": 5,
+		"depends": {
+			"acl": [
+				"luci-mod-status-firewall"
+			],
+			"fs": [
+				{
+					"/usr/sbin/nft": "absent",
+					"/usr/sbin/iptables": "executable"
+				},
+				{
+					"/usr/sbin/nft": "absent",
+					"/usr/sbin/ip6tables": "executable"
+				}
+			]
+		}
+	}
+}

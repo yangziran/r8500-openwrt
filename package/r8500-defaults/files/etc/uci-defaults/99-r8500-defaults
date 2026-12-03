@@ -1,0 +1,257 @@
+#!/bin/sh
+# R8500 first-boot defaults. /etc/init.d/boot deletes this file after a
+# successful run - keep it idempotent and always exit 0.
+
+# 0) 保留配置的刷机/在线升级之后，本脚本会随新镜像重跑。此时 /etc/config/r8500
+#    里的 services_done 标记还在（随 /etc/config 一起被 sysupgrade 保留），说明
+#    首启默认值已经应用过：除了与镜像绑定的 OTA 清单地址，其余一律不再改写，
+#    避免把用户保留的语言、主题、NTP、MosDNS、启动项等配置冲掉。
+# 0a) nginx：UCI 默认的 80 端口跳转块用 https://$host，经 frp（Host 被改写成
+#     127.0.0.1:6000）会把浏览器送回它自己的 127.0.0.1。由
+#     /etc/nginx/conf.d/00-r8500-http.conf 接管 80 端口，这里删掉旧块。
+#     必须在 services_done 早退之前执行，保留配置升级才会生效。
+if uci -q get nginx._redirect2ssl >/dev/null 2>&1; then
+	uci -q delete nginx._redirect2ssl
+	uci -q commit nginx
+fi
+
+# 0b) KMS：项目原则是扩展"已安装、不自启、不运行"。luci-app-vlmcsd 的出厂
+#     UCI 却把 enabled/autoactivate 都设为 1，页面于是显示"启用"但进程没跑，
+#     状态自相矛盾；它的 uci-defaults 还会给 WAN 放行 1688。这里关掉两个开关
+#     并清掉那条 WAN 规则（保留配置升级也执行，旧镜像升级后同样收敛）。
+if uci -q get vlmcsd.config.enabled >/dev/null 2>&1; then
+	uci -q set vlmcsd.config.enabled='0'
+	uci -q set vlmcsd.config.autoactivate='0'
+	uci -q commit vlmcsd
+fi
+uci -q delete firewall.kms
+for s in $(uci -q show firewall | sed -n "s/^firewall\.\(@rule\[[0-9]*\]\)\.name='kms'$/\1/p"); do
+	uci -q delete "firewall.$s"
+done
+uci -q commit firewall
+
+# 0d) 带宽监控：作为只读监控例外，默认自启（流量统计页需要 nlbwmon 常驻）。
+#     旧版首启脚本删过 S60nlbwmon，保留配置升级也要补回来。
+if [ -f /etc/init.d/nlbwmon ]; then
+	/etc/init.d/nlbwmon enable >/dev/null 2>&1
+fi
+
+# 0c) 软件源：src-cpy 的第三方 feed（mosdns_luci / small / zerotier_luci）只在
+#     构建时存在，官方/TUNA 下载站没有它们的 packages.adb / Packages.gz。留着会
+#     让 apk update 反复重试 404，在 LuCI 里变成 504 Gateway Time-out。这里删掉
+#     这些死行；镜像主机也是镜像属性，保留配置升级同样要生效，所以放在早退前。
+mirror="__MIRROR_HOST__"
+for f in /etc/opkg/distfeeds.conf /etc/apk/repositories.d/distfeeds.list; do
+	[ -f "$f" ] || continue
+	sed -i -E '/\/(mosdns_luci|small|zerotier_luci)\/(packages\.adb|Packages\.gz)$/d' "$f"
+	if [ -n "$mirror" ] && [ "$mirror" != "downloads.openwrt.org" ]; then
+		sed -i "s|downloads.openwrt.org|$mirror|g" "$f"
+	fi
+done
+
+
+if uci -q get r8500.defaults.services_done >/dev/null 2>&1; then
+	if [ -n "__OTA_URL__" ] && [ -f /etc/config/ota ]; then
+		uci -q set ota.config.api_url='__OTA_URL__'
+		uci commit ota
+	fi
+	exit 0
+fi
+
+# 1) LuCI 默认简体中文（翻译包由 r8500.seed 的 CONFIG_LUCI_LANG_zh_Hans 拉取）
+uci -q set luci.main.lang='zh_cn'
+
+# 3) LAN 默认 192.168.2.1：光猫在 192.168.1.x 时不再同段冲突。
+#    仅当仍是固件生成的默认值 192.168.1.1 时才改——个人版镜像若经
+#    private/ 覆盖层预置了自己的网段，保持不动。
+#    上级若与 LAN 同段，由 /etc/hotplug.d/iface/90-r8500-ipguard 再探测换段。
+[ "$(uci -q get network.lan.ipaddr)" = "192.168.1.1" ] && \
+	uci -q set network.lan.ipaddr='192.168.2.1'
+
+# 4) 默认启用三频无线。此刻若 wireless 配置还没生成，交给
+#    /etc/hotplug.d/ieee80211/99-r8500-wifi 在射频出现时兜底。
+#    个人版镜像经 private/ 覆盖层自带完整无线配置（并预置了
+#    /etc/.r8500-wifi-on 标记）时，这里不做任何改写。
+if [ ! -e /etc/.r8500-wifi-on ] && [ -s /etc/config/wireless ]; then
+	if . /lib/r8500-wifi.sh && r8500_wifi_enable; then
+		for s in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.]*\)=wifi-device$/\1/p'); do
+			uci -q set "wireless.$s.country=CN"
+		done
+		uci commit wireless
+		touch /etc/.r8500-wifi-on
+	fi
+fi
+
+# 5) 主题：默认官方 bootstrap（个人版不含 argon；通用版保留 argon 供手动切换）
+uci -q set luci.main.mediaurlbase='/luci-static/bootstrap'
+
+# 6) 国内环境的最优初始值：时区/北京时间、国内 NTP、主机名
+#    主机名仅当仍为出厂值 OpenWrt 时才改——个人版镜像保留用户自己的主机名
+[ "$(uci -q get system.@system[0].hostname)" = "OpenWrt" ] && \
+	uci -q set system.@system[0].hostname='R8500'
+uci -q set system.@system[0].zonename='Asia/Shanghai'
+uci -q set system.@system[0].timezone='CST-8'
+# NTP：个人版覆盖层的 system 配置自带正确的 timeserver 列表（list），不能动；
+# 通用版若仍是出厂的 *.openwrt.pool.ntp.org 才换成国内源。注意 server 是 list，
+# 必须用 add_list 逐个写——之前用 uci set 写成一个字符串导致 sysntpd 解析失败
+case "$(uci -q get system.ntp.server 2>/dev/null)" in
+	""|*openwrt.pool.ntp.org*)
+		uci -q delete system.ntp.server 2>/dev/null
+		for s in ntp.aliyun.com ntp1.aliyun.com ntp.tencent.com cn.pool.ntp.org; do
+			uci -q add_list system.ntp.server="$s"
+		done
+		;;
+esac
+
+# 7) LuCI「应用回滚」关闭：改 LAN IP / 接口等设置保存即生效。仅设 uci 不够——
+#    上游 uci.uc 把回滚路径硬钳在 >=90 秒，build.sh 已在构建期打了补丁让 0 真正生效
+uci -q set luci.apply.rollback='0'
+
+# 8) mosdns：默认启用 + 广告过滤 + 接管 dnsmasq；上游按用户习惯配置——
+#    国内（local_dns）：腾讯 DoH+明文、阿里 DoH+223.5.5.5、百度明文兜底（共 5 条，按用户确认的截图）
+#    国外协助（remote_dns）：只配明文（853 被封、国外 DoH 全封）
+if [ -f /etc/config/mosdns ]; then
+	uci -q set mosdns.config.enabled='1'
+	uci -q set mosdns.config.adblock='1'
+	uci -q delete mosdns.config.ad_source 2>/dev/null
+	uci -q add_list mosdns.config.ad_source='geosite.dat'
+	uci -q set mosdns.config.custom_local_dns='1'
+	# 上游按 2026-12-02 真机实测（电信线路）选定：国内 DoH 可用的是腾讯、阿里；百度 DoH 已不可用；
+	# 853 端口整个被封（DoT 全部不通）；国外 DoH 全封，国外只剩明文。腾讯 DoH 只能用域名形式
+	# （按 IP 直连已于 2024-09 停服）。顺序：腾讯为主，阿里免费版自 2024-09 起有单 IP 智能限速，
+	# 降为备用。mosdns 的 forward 并发 2 个上游取最快，列表里不放死条目。
+	uci -q delete mosdns.config.local_dns 2>/dev/null
+	uci -q add_list mosdns.config.local_dns='https://doh.pub/dns-query'        # 腾讯 DoH（主）
+	uci -q add_list mosdns.config.local_dns='https://dns.alidns.com/dns-query' # 阿里 DoH（备用，免费版限速）
+	uci -q add_list mosdns.config.local_dns='119.29.29.29'                     # 腾讯明文（回退）
+	uci -q add_list mosdns.config.local_dns='223.5.5.5'                        # 阿里明文（回退）
+	uci -q add_list mosdns.config.local_dns='180.76.76.76'                     # 百度明文（回退，无 DoH）
+	uci -q delete mosdns.config.remote_dns 2>/dev/null
+	# 国外只配明文：这条线路上对国外域名的 DoH / DoT / TCP 全部不通或被污染（被墙的域名离开代理拿不到
+	# 真实 IP，由 passwall 的远端 DNS 负责）；1.1.1.1 明文在实测线路里无应答，改用 1.0.0.1
+	uci -q add_list mosdns.config.remote_dns='8.8.8.8'                         # Google 明文
+	uci -q add_list mosdns.config.remote_dns='8.8.4.4'                         # Google 明文
+	uci -q add_list mosdns.config.remote_dns='1.0.0.1'                         # Cloudflare 明文
+	# 注：不配 Google DoT（853 端口在国内最易被掐，会拖慢并发查询）；国外域名
+	# 若走代理由 passwall 自带的远端 DNS 解析，这里只兜直连查询
+	uci -q set mosdns.config.bootstrap_dns='119.29.29.29'   # 只能单个 IP：mosdns 用 ParseAddr 解析，多值会 FATAL
+	uci -q set mosdns.config.dns_leak='1'
+	uci -q set mosdns.config.local_dns_redirect='1'
+	uci -q set mosdns.config.geo_auto_update='1'
+	uci -q set mosdns.config.geo_update_week_time='1'                        # 每周一 04:00，避开零点
+	uci -q set mosdns.config.geo_update_day_time='4'                          # 上游默认 6 点（凌晨），且每天
+	uci -q set mosdns.config.github_proxy='https://gh-proxy.com'
+	# dnsmasq 接管：mosdns 的 init 每次启动都会 `sed -i "/list server/d"` 删光 uci 里的
+	# 上游再只加 127.0.0.1#5335，所以兜底不能写在 uci server 列表里——改用持久化的
+	# conf-dir 文件（/etc/dnsmasq.d/r8500-fallback.conf），它不经过那把 sed。
+	uci -q set dhcp.@dnsmasq[0].confdir='/etc/dnsmasq.d'
+	uci -q set dhcp.@dnsmasq[0].strictorder='1'     # 严格顺序：兜底只在 mosdns 不响应时才用
+	uci commit mosdns
+	uci commit dhcp
+fi
+
+# 9) zram 与报文调度：沿用旧固件实测值（R8500 实为 512MB RAM，122MB zstd 压缩交换）
+uci -q set system.@system[0].zram_size_mb='122'
+uci -q set system.@system[0].zram_comp_algo='zstd'
+uci -q set network.globals.packet_steering='2'
+uci -q set network.globals.steering_flows='128'
+
+# 10) 系统日志落盘：logread 在内存里、重启即丢；写到文件并保留 512KB，出问题有据可查。
+#     注：曾为"半夜不定时断网"加过缓解措施（watchcat ping 不通重启 WAN、公网 IP 变化 /
+#     WAN 重连 / 每夜清空连接跟踪），真机实测反而制造断网，已从镜像整体移除，勿再加回。
+uci -q set system.@system[0].log_file='/tmp/system.log'
+uci -q set system.@system[0].log_size='512'
+# 11) frpc：出厂示例配置指向 127.0.0.1:7000 会无限崩溃刷日志——仅当仍是示例配置时才
+#     停用（通用版）；个人版带入了自己的 frpc 配置则保持启用，并确保"崩溃重启"勾选。
+#     frpc 在开机 S99 启动时若 DNS/出口未就绪，连续失败 5 次会被 procd 永久放弃；
+#     由 /etc/hotplug.d/iface/95-frpc-on-wan 在 WAN 连上后把它拉起来。
+if [ -f /etc/config/frpc ]; then
+	if [ "$(uci -q get frpc.common.server_addr)" = "127.0.0.1" ]; then
+		/etc/init.d/frpc disable
+		uci -q set frpc.@init[0].respawn='0'
+	else
+		uci -q set frpc.@init[0].respawn='1'
+	fi
+	uci commit frpc
+fi
+
+# 11b) DDNS 默认关闭（个人版与通用版一致）：每个 service 段 enabled=0，
+#      需要时在 LuCI「服务 → 动态 DNS」里勾选启用即可；init 脚本保持启用。
+for sec in $(uci -q show ddns 2>/dev/null | sed -n "s/^ddns\.\([^.]*\)=service$/\1/p"); do
+	uci -q set "ddns.$sec.enabled='0'"
+done
+uci -q commit ddns
+
+# 12) IPv6：LAN 用 hybrid（上游给 PD 就做服务器、不给 PD 就中继），WAN 侧中继。
+#     这是旧固件实测可用的做法：不依赖上游是否下发前缀，内网都能拿到 IPv6。
+#     WAN 的 dhcpv6 客户端由 wan6 接口承担，默认启用并请求前缀委派：上游支持 IPv6 才会拿到
+#     地址/前缀，不支持时它自然空手而归，不影响 IPv4。lan 的分配长度设为 64——对 /56、/60、
+#     /64 三种委派长度都能分出 /64（设 60 时遇到光猫委派的 /64 会分不出来）。内网先用 hybrid；
+#     wan6 连上后由 /etc/hotplug.d/iface/99-r8500-ipv6mode 按上游决定：有委派前缀 → 服务器，
+#     无委派但路由器自身可通 → 中继，都不通 → 仅 ULA。详见 README「IPv6 策略」。
+uci -q set network.lan.ip6assign='64'
+uci -q set dhcp.lan.dhcpv6='hybrid'
+uci -q set dhcp.lan.ra='hybrid'
+uci -q set dhcp.lan.ndp='hybrid'
+uci -q set dhcp.wan.dhcpv6='relay'
+uci -q set dhcp.wan.ra='relay'
+uci -q set dhcp.wan.ndp='relay'
+uci -q set dhcp.wan.master='1'
+uci commit dhcp
+
+# 13) 在线升级 / OTA 已从镜像移除（会刷丢板级 blob 与默认值）；这里保留兼容分支，
+#     万一将来依赖又把它带回来，至少不会在登录时自动检查更新
+if [ -f /etc/config/attendedsysupgrade ]; then
+	uci -q set attendedsysupgrade.client.login_check_for_upgrades='0'
+	uci commit attendedsysupgrade
+fi
+
+# 14) 扩展功能默认"已安装、不自启、不运行"。开机只保留：基础系统（网络/WiFi/DHCP/防火墙/
+#     LuCI/TTYD/日志/定时/NTP）、mosdns（接管 DNS）和个人版带自己配置时的 frpc。其余服务
+#     ——DDNS、KMS、passwall/xray/haproxy、ZeroTier、应用过滤(oaf)、UPnP、带宽监视、SMB、
+#     USB 打印机、socat、airconnect、wsdd2、eqos、smartdns、自动重启——需要时在
+#     「系统 → 启动项」里开启。本脚本在 S10 的 boot 阶段执行，这些服务此时多数尚未启动，
+#     disable 之后本次开机也不会再起。用 sh 调用：第三方包的 init 可能没有执行位，
+#     直接执行会 Permission denied；最后再把 S/K 链接清掉，双保险。
+#     只在首次启动执行一次：/etc/config/r8500 里的 services_done 标记随 /etc/config 一起
+#     被 sysupgrade 保留。保留配置的刷机/在线升级之后本脚本会重跑，如果不看标记，
+#     用户手动打开的服务（ZeroTier、DDNS……）就会被重新关掉。
+if uci -q get r8500.defaults.services_done >/dev/null 2>&1; then
+	: # 保留配置升级：不动用户的启动项
+else
+for s in ddns kms vlmcsd passwall passwall_server xray haproxy microsocks \
+         zerotier luci-zerotier appfilter eqos luci_socat socat \
+         p910nd usb_printer wsdd2 ksmbd miniupnpd airconnect etherwake \
+         autoreboot smartdns; do
+	[ -f "/etc/init.d/$s" ] || continue
+	sh "/etc/init.d/$s" disable 2>/dev/null
+	sh "/etc/init.d/$s" stop 2>/dev/null
+	rm -f /etc/rc.d/S*"${s}" /etc/rc.d/K*"${s}"
+done
+# 注意：25.12 的 uci 不能凭空创建新配置文件（uci set 报 "Entry not found"），
+# 必须先 touch 出空文件再 set。
+[ -f /etc/config/r8500 ] || touch /etc/config/r8500
+uci -q set r8500.defaults=defaults
+uci -q set r8500.defaults.services_done='1'
+uci commit r8500
+fi
+# ZeroTier 自带的示例网络（公开的 "earth"）删掉：镜像里不带任何 Network ID，
+# 需要时自己在 LuCI 里填；个人版覆盖层的配置同样只保留空的 disabled 段。
+if [ -f /etc/config/zerotier ]; then
+	uci -q delete zerotier.earth 2>/dev/null
+	uci -q commit zerotier
+fi
+
+# 15) 在线升级（系统 → 在线升级）：清单地址由 build.sh 在构建时写入（OTA_URL=...）；
+#     地址为空说明这个镜像不带 luci-app-ota，整段跳过。每次首启都重新写入——
+#     保留配置升级后 /etc/config/ota 会沿用旧值，以镜像自带的地址为准。
+if [ -n "__OTA_URL__" ] && [ -f /etc/config/ota ]; then
+	uci -q set ota.config.api_url='__OTA_URL__'
+	uci commit ota
+fi
+
+uci commit system
+uci commit luci
+uci commit network
+uci commit firewall
+exit 0

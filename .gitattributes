@@ -1,0 +1,22 @@
+# Cross-platform build kit: this repo is authored on Windows but built on
+# GNU/Linux (or a Linux self-hosted runner). Never let a Windows checkout
+# rewrite build.sh to CRLF -- Linux would fail with "bad interpreter: /bin/bash^M".
+* text=auto eol=lf
+
+*.sh        text eol=lf
+*.py        text eol=lf
+*.yml       text eol=lf
+*.yaml      text eol=lf
+*.seed      text eol=lf
+*.md        text eol=lf
+Makefile    text eol=lf
+.gitignore  text eol=lf
+SHA256SUMS  text eol=lf
+
+# Firmware images and proprietary Broadcom blobs are binary. Never run EOL
+# conversion on them: a single rewritten 0x0d byte corrupts the firmware.
+*.bin  binary
+*.chk  binary
+*.trx  binary
+*.ipk  binary
+*.gpg  binary

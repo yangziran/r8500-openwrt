@@ -1,0 +1,5 @@
+# Blob extraction only - NOT needed to build the firmware.
+# The two .bin files are already committed in a private repo; this is for
+# reproducing or recovering them from the archived cooluc .chk.
+# Pinned so the extraction path does not drift with upstream releases.
+PySquashfsImage==0.9.0

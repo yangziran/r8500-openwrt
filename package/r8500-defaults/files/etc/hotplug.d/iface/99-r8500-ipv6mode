@@ -1,0 +1,73 @@
+#!/bin/sh
+# wan6 连上后，按上游给的 IPv6 决定内网的工作方式。
+# 只读 ifstatus / ping，只改 dhcp.lan 的 ra / dhcpv6 / ndp 三个值。
+# 非 relay 模式已是目标值时什么都不做；relay 模式每次 wan6 ifup 都重启 odhcpd
+# （开机时 WAN 尚无 IPv6，中继主接口会建不起来）。详见 README「IPv6 策略」。
+#   A 运营商或光猫做了前缀委派（PPPoE 拨号常见的 /56、/60；光猫开启 PD 后给的 /64）
+#     → 服务器模式：内网从委派前缀里分 /64（lan.ip6assign=64），走标准路由
+#   B 没有委派，WAN 只拿到一个地址（光猫路由模式的默认行为），但路由器自己能走 IPv6 出网
+#     → 中继模式：把上游 RA/DHCPv6 转进内网，NDP 代理；首次连新目标慢 ~1.5 秒
+#   C 没有委派，路由器自己也不通（"半开"：有地址无路由）
+#     → 服务器模式但内网只有 ULA：拿不到公网 IPv6 就不会去试，避免 IPv6 黑洞
+#   wan6 根本起不来时本脚本不运行，内网维持 ULA
+
+[ "$ACTION" = "ifup" ] && [ "$INTERFACE" = "wan6" ] || exit 0
+
+decide() {
+	pd=
+	i=0
+	while [ $i -lt 4 ]; do
+		m=$(ifstatus wan6 2>/dev/null | jsonfilter -e "@[\"ipv6-prefix\"][$i].mask" 2>/dev/null)
+		case "$m" in ''|*[!0-9]*) break ;; esac
+		pd="$pd/$m "
+		[ "$m" -lt 64 ] && break
+		i=$((i+1))
+	done
+
+	if [ -n "$pd" ]; then
+		ra=server; dhcpv6=server; ndp=disabled; why="委派前缀${pd% }"
+	else
+		# 路由器自己能不能走 IPv6 出网。wan6 刚 ifup 的头几秒地址/默认路由可能还没就绪
+		# （真机实测：ifup 瞬间 ping 失败、20 秒后正常），所以最多等约一分钟再下结论。
+		ok=0; tries=0
+		while [ "$tries" -lt 6 ]; do
+			for t in 2400:3200::1 240c::6666; do		# 阿里 DNS / CNNIC DNS，任一通即可
+				ping -6 -c1 -W2 "$t" >/dev/null 2>&1 && { ok=1; break; }
+			done
+			[ "$ok" = 1 ] && break
+			tries=$((tries + 1))
+			sleep 8
+		done
+		if [ "$ok" = 1 ]; then
+			ra=relay; dhcpv6=relay; ndp=relay; why="无委派前缀，路由器自身可通"
+		else
+			ra=server; dhcpv6=server; ndp=disabled
+			why="无委派前缀，路由器自身不通，内网仅 ULA"
+		fi
+	fi
+
+	# relay 模式下每次 wan6 起来都重启 odhcpd，即使模式没变：odhcpd 开机时 WAN 还没有 IPv6，
+	# 中继主接口建不起来（日志 "Failed to send to ff02::2%wan: Address not available"），
+	# 之后 RA 再也转发不进内网；reload 救不回来，restart 才行（真机实测）。
+	if [ "$ra" = relay ]; then
+		uci set dhcp.lan.ra='relay'; uci set dhcp.lan.dhcpv6='relay'; uci set dhcp.lan.ndp='relay'
+		uci commit dhcp
+		/etc/init.d/odhcpd restart
+		logger -t r8500-ipv6 "wan6 up: $why -> LAN relay, odhcpd restarted"
+		return 0
+	fi
+
+	[ "$(uci -q get dhcp.lan.ra)" = "$ra" ] && [ "$(uci -q get dhcp.lan.dhcpv6)" = "$dhcpv6" ] && \
+	[ "$(uci -q get dhcp.lan.ndp)" = "$ndp" ] && return 0
+
+	uci set dhcp.lan.ra="$ra"
+	uci set dhcp.lan.dhcpv6="$dhcpv6"
+	uci set dhcp.lan.ndp="$ndp"
+	uci commit dhcp
+	/etc/init.d/odhcpd restart
+	logger -t r8500-ipv6 "wan6 up: $why -> ra=$ra dhcpv6=$dhcpv6 ndp=$ndp"
+}
+
+# ping 最多要等 8 秒，放到后台，不拖慢其它 hotplug
+decide >/dev/null 2>&1 &
+exit 0

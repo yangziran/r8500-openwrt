@@ -1,0 +1,30 @@
+# 第三方软件包清单（THIRD_PARTY=1 时启用，每行一个包名）
+# feed 来源见 build.sh 里的 fetch_feed / feeds.conf：
+#   passwall 全家桶与大部分小工具 -> small (kenzok8/small-package)
+#   luci-app-mosdns/mosdns        -> mosdns_luci (sbwml/luci-app-mosdns;v5)
+#   luci-app-zerotier             -> zerotier_luci (zhengmz/luci-app-zerotier)
+#
+# 构建时逐个检查 feed 里是否存在：不存在的自动跳过并打印，不中断构建。
+# 参照 cooluc 固件（https://r8500.cooluc.com/）的第三方应用。剔除清单（含原因）
+# 见 build.sh 的冗余清理段与 README 9.2；oaf 已在 24.10/25.12 两版验证可编译。
+
+# --- 代理 / DNS ---
+luci-app-passwall
+luci-app-mosdns
+
+# --- 主题（通用版可选；个人版构建时由 build.sh 移除，用回官方 bootstrap）---
+luci-theme-argon
+luci-app-argon-config
+
+# --- 系统工具 ---
+luci-app-diskman
+luci-app-autoreboot
+luci-app-ramfree
+luci-app-eqos
+luci-app-wolplus
+luci-app-socat
+luci-app-vlmcsd
+luci-app-zerotier
+luci-app-usb-printer
+luci-app-airconnect
+luci-app-oaf
