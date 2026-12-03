@@ -74,4 +74,5 @@ jobs:
         run: |
           git config --global user.name 'actions'
           git config --global user.email 'action@github.com'
-          CHECK_ONLY=1 BRANCH=${{ matrix.branch }} bash build.sh
+          # CHECK_ONLY 不写任何镜像；ALLOW_FLASH=1 只是跳过 25.12 的交互式盲刷确认
+          CHECK_ONLY=1 ALLOW_FLASH=1 BRANCH=${{ matrix.branch }} bash build.sh
