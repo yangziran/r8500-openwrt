@@ -17,19 +17,18 @@ name: Release R8500
 #     会因 tag 已存在而失败，先删旧 Release。
 #
 # 触发：
-#   * 推 tag 自动发布，**24.10 与 25.12 各自独立发版**（发布号按分支走）：
-#       r24 / v24.10.8-r24  -> 只发 24.10，发布号 r24
-#       r25 / v25.12.6-r25  -> 只发 25.12，发布号 r25
-#     两个分支都发就两个 tag 都推（concurrency 里自动排队）。
-#     tag 触发的通道固定 releases+minimal；latest 只标 25.12，24.10 的 Release 不抢。
-#   * 手动：Actions → Release R8500 → Run workflow，可选分支 / 通道 / latest
-#     （需要 snapshots 通道等非默认组合时用）。
+#   * 推 tag 自动发布，**固件版本号从 v1 开始**（新仓库第一版就是 v1，与开发期
+#     内部构建计数无关）：
+#       v1        -> 一个 run 同时发 24.10 与 25.12（各出正式版 + minimal 版）
+#       v1-24.10  -> 只发 24.10
+#       v1-25.12  -> 只发 25.12
+#     生成的 Release tag 形如 v1-24.10.8 / v1-25.12.6（固件版本-OpenWrt 版本）。
+#   * 手动：Actions → Release R8500 → Run workflow，可选分支 / 版本号 / 通道。
 
 on:
   push:
     tags:
-      - 'r[0-9]*'
-      - 'v*-r[0-9]*'
+      - 'v[0-9]*'
   workflow_dispatch:
     inputs:
       branch:
@@ -37,10 +36,10 @@ on:
         type: choice
         options: ['both', '25.12', '24.10']
         default: 'both'
-      suffix:
-        description: '发布号后缀，例如 r25（= r8500-defaults 的 PKG_RELEASE）'
+      version:
+        description: '固件版本号，例如 v1（新仓库从 v1 开始）'
         required: true
-        default: 'r25'
+        default: 'v1'
       channels:
         description: '发布哪些通道'
         type: choice
@@ -75,22 +74,22 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.cfg.outputs.matrix }}
-      suffix: ${{ steps.cfg.outputs.suffix }}
+      fwver: ${{ steps.cfg.outputs.fwver }}
       latest: ${{ steps.cfg.outputs.latest }}
     steps:
-      # 手动触发用输入值；推 tag 触发时 inputs 为空，从 tag 名解析发布号与分支
+      # 手动触发用输入值；推 tag 触发时 inputs 为空，从 tag 名解析版本号与分支
       - id: cfg
         env:
-          IN_SUFFIX: ${{ inputs.suffix }}
+          IN_VERSION: ${{ inputs.version }}
           IN_CHANNELS: ${{ inputs.channels }}
           IN_LATEST: ${{ inputs.latest }}
           IN_BRANCH: ${{ inputs.branch }}
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
-          if [ -n "$IN_SUFFIX" ]; then
+          if [ -n "$IN_VERSION" ]; then
             # 手动触发
-            suffix="$IN_SUFFIX"
+            fwver="$IN_VERSION"
             latest="$IN_LATEST"
             case "$IN_BRANCH" in
               25.12|24.10) branches="\"$IN_BRANCH\"" ;;
@@ -102,19 +101,19 @@ jobs:
               *)                channels='["releases","minimal","snapshots"]' ;;
             esac
           else
-            # tag 触发：r<N> / v<version>-r<N>；24 系 tag 只发 24.10，25 系只发 25.12
-            suffix=$(printf %s "$tag" | sed -nE 's/^(v[0-9.]+-)?(r[0-9]+)$/\2/p')
-            [ -n "$suffix" ] || {
-              echo "::error::tag 名须为 r<N> 或 v*-r<N>（如 r24 / v24.10.8-r24 / r25 / v25.12.6-r25），实际：$tag"
+            # tag 触发：v1 = 两分支都发；v1-24.10 / v1-25.12 = 只发对应分支
+            fwver=$(printf %s "$tag" | sed -nE 's/^(v[0-9]+)(-24\.10|-25\.12)?$/\1/p')
+            [ -n "$fwver" ] || {
+              echo "::error::tag 名须为 v<N>、v<N>-24.10 或 v<N>-25.12（如 v1 / v1-24.10 / v1-25.12），实际：$tag"
               exit 1; }
             case "$tag" in
-              v24.*|r24*) branches='["24.10"]' ;;
-              v25.*|r25*) branches='["25.12"]' ;;
-              *) echo "::error::无法从 tag 判断要发的分支（24 / 25）：$tag"; exit 1 ;;
+              *-24.10) branches='["24.10"]' ;;
+              *-25.12) branches='["25.12"]' ;;
+              *)       branches='["25.12","24.10"]' ;;
             esac
             channels='["releases","minimal"]'
             latest="25.12"     # latest 只给 25.12；24.10 的 Release 不标记 latest
-            echo "::notice::tag 触发：suffix=$suffix branches=$branches latest=$latest"
+            echo "::notice::tag 触发：fwver=$fwver branches=$branches latest=$latest"
           fi
           python3 - "$branches" "$channels" <<'PY' >> "$GITHUB_OUTPUT"
           import json, sys
@@ -132,7 +131,7 @@ jobs:
                            for b in branches for c in channels]}
           print("matrix=" + json.dumps(m))
           PY
-          echo "suffix=$suffix" >> "$GITHUB_OUTPUT"
+          echo "fwver=$fwver" >> "$GITHUB_OUTPUT"
           echo "latest=$latest" >> "$GITHUB_OUTPUT"
 
   build:
@@ -309,7 +308,7 @@ jobs:
       - name: Create GitHub Releases and OTA manifests
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SUFFIX: ${{ needs.setup.outputs.suffix }}
+          FWVER: ${{ needs.setup.outputs.fwver }}
           LATEST: ${{ needs.setup.outputs.latest }}
         run: |
           set -euo pipefail
@@ -323,15 +322,15 @@ jobs:
             rel=${name%.chk}
             case "$channel" in
               releases)
-                tag="v${ver}-${SUFFIX}"; pre=""; manifest="fw-${branch}.json" ;;
+                tag="${FWVER}-${ver}"; pre=""; manifest="fw-${branch}.json" ;;
               minimal)
-                tag="v${ver}-${SUFFIX}-minimal"; pre=""; manifest="" ;;
+                tag="${FWVER}-${ver}-minimal"; pre=""; manifest="" ;;
               snapshots)
                 tag="snap-${branch}-$(date -u +%Y%m%d)"; pre="--prerelease"; manifest="fw-snap-${branch}.json" ;;
             esac
             ( cd "$d" && sha256sum *.chk *.trx *.manifest > SHA256SUMS )
             cat > notes.md <<EOF
-          R8500 自构建固件，OpenWrt ${ver}，${SUFFIX}，通道 ${channel}。通用版：不含任何个人信息。
+          R8500 自构建固件，OpenWrt ${ver}，固件版本 ${FWVER}，通道 ${channel}。通用版：不含任何个人信息。
           - \`.chk\`：原厂 Web UI / sysupgrade / nmrpflash；\`.trx\`：去掉 58 字节头的同一镜像
           - 在线升级清单：${manifest:-无（minimal 不带 OTA 页）}（GitHub Pages）
           - 刷前确认 board_name=netgear,r8500；镜像 > 32 MiB，nmrpflash 救不了它自己，
@@ -345,7 +344,7 @@ jobs:
             latest_flag="--latest=false"
             [ "$channel" = releases ] && [ "$branch" = "$LATEST" ] && latest_flag="--latest"
             gh release create "$tag" "$d"/*.chk "$d"/*.trx "$d"/*.manifest "$d"/config.buildinfo "$d"/SHA256SUMS \
-              --title "R8500 OpenWrt ${ver} (${SUFFIX}, ${channel})" --notes-file notes.md \
+              --title "R8500 OpenWrt ${ver} (${FWVER}, ${channel})" --notes-file notes.md \
               $latest_flag $pre
             if [ -n "$manifest" ]; then
               id=$(gh api "repos/${{ github.repository }}/releases/tags/$tag" \

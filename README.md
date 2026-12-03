@@ -154,11 +154,11 @@ FRESH=1 bash build.sh
   - `channels`：`releases` / `releases+minimal` / `releases+minimal+snapshots`；
   - `latest`：哪个分支的 Release 标记为 latest。
   按通道 × 分支并行编译，自动建 Release、生成在线升级清单、发布 Pages 下载站。
-- **推 tag 自动发布**：24.10 与 25.12 **各自独立发版**（发布号按分支走）——
-  推 `r24`（或 `v24.10.8-r24`）只发 24.10、发布号 r24；推 `r25`（或 `v25.12.6-r25`）
-  只发 25.12、发布号 r25；两个分支都发就两个 tag 都推（自动排队）。
-  tag 触发通道固定 `releases+minimal`，latest 只标 25.12；
-  需要非默认组合（如 snapshots）仍走手动触发。
+- **推 tag 自动发布**：**固件版本号从 v1 开始**（新仓库第一版就是 v1，与开发期的
+  内部构建计数无关）——推 `v1` 一个 run 同时发布 24.10 与 25.12 两个版本
+  （各出正式版 + minimal 版，Release tag 形如 `v1-24.10.8` / `v1-25.12.6`）；
+  `v1-24.10` / `v1-25.12` 只发对应分支。tag 触发通道固定 `releases+minimal`，
+  latest 只标 25.12；需要 snapshots 等非默认组合仍走手动触发。
 
 ### 关于专有无线固件（blob）
 
