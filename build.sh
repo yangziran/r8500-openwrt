@@ -722,9 +722,17 @@ fi
 # luci-theme-argon 自带的首启脚本在每次 sysupgrade（含保留配置）后都会把主题强制
 # 设回 argon（它只看 PKG_UPGRADE，而 sysupgrade 不设这个变量）。用 r8500 的首启标记
 # 守住：真正的首次启动（标记还不存在）才设默认主题，保留配置升级尊重用户的选择。
+# argon 来自第三方 small feed：minimal 构建不拉取第三方 feed，文件不存在就跳过
+# （镜像里也没有 argon，补丁无从谈起）。判断与 patch_ctrl 内部一致；本地源码树
+# 有 feeds.local 缓存所以从未暴露，CI 全新 clone 上会硬性失败。
+ARGON_UD="luci-theme-argon/root/etc/uci-defaults/30_luci-theme-argon"
+if [ -f "$SRC/feeds.local/small/$ARGON_UD" ] && [ -f "$SRC/feeds/small/$ARGON_UD" ]; then
 patch_ctrl small luci-theme-argon luci-theme-argon/root/etc/uci-defaults/30_luci-theme-argon \
   -e 's#if \[ "\$PKG_UPGRADE" != 1 \]; then#if [ "$PKG_UPGRADE" != 1 ] \&\& ! uci -q get r8500.defaults.services_done >/dev/null 2>\&1; then#' \
   -- 'services_done' 'argon theme: kept config wins after sysupgrade'
+else
+  echo "    minimal: 无 argon 主题（第三方 feed 未拉取），跳过其首启脚本补丁"
+fi
 cp "$SEED" .config
 # Third-party package list: one name per line in r8500.packages. Anything the
 # feeds do not provide (e.g. branch-specific gaps) is skipped with a note
