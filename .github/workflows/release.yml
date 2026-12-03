@@ -343,6 +343,12 @@ jobs:
           EOF
             latest_flag="--latest=false"
             [ "$channel" = releases ] && [ "$branch" = "$LATEST" ] && latest_flag="--latest"
+            # 同名 Release 已存在（上次 run 中途失败残留）时先删再建，保证整个
+            # release job 可以安全重跑；--cleanup-tag 连 git tag 一起删
+            if gh release view "$tag" >/dev/null 2>&1; then
+              echo "==> $tag 已存在，删除后重建"
+              gh release delete "$tag" --cleanup-tag --yes
+            fi
             gh release create "$tag" "$d"/*.chk "$d"/*.trx "$d"/*.manifest "$d"/config.buildinfo "$d"/SHA256SUMS \
               --title "R8500 OpenWrt ${ver} (${FWVER}, ${channel})" --notes-file notes.md \
               $latest_flag $pre

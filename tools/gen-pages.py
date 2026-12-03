@@ -140,7 +140,9 @@ def main():
     mans = []
     for m in a.manifest:
         dst = os.path.join(a.out, os.path.basename(m))
-        shutil.copyfile(m, dst)
+        # release.yml 直接把清单生成在 site/ 里再传进来；此时源=目标，跳过拷贝
+        if not (os.path.exists(dst) and os.path.samefile(m, dst)):
+            shutil.copyfile(m, dst)
         mans.append(os.path.basename(m))
 
     body_sections = []
