@@ -198,6 +198,18 @@ fi
 #    fetched + reset to the tip on every run (tracked files only; feeds.local
 #    and the r8500-* package copies are untracked and survive).
 if [ ! -e "$SRC/.git" ]; then   # -e: 也接受 git worktree（.git 是文件）
+  # CI 的 actions/cache 会先把 dl/ 恢复到 $SRC/openwrt/dl（早于本脚本存在），
+  # 而 git clone 拒绝非空目标目录——首次全量缓存命中时必踩。把 dl 挪到旁边，
+  # clone 完再放回：下载缓存不丢，后续 make download 直接复用。
+  if [ -d "$SRC" ] && [ -n "$(ls -A "$SRC" 2>/dev/null)" ]; then
+    echo "==> $SRC 已存在但不是源码树（应为缓存恢复的 dl），保留 dl 后重新 clone"
+    stash=$(mktemp -d)
+    mv "$SRC/dl" "$stash/dl" 2>/dev/null || true
+    rm -rf "$SRC"
+    mkdir -p "$SRC"
+    mv "$stash/dl" "$SRC/dl" 2>/dev/null || true
+    rm -rf "$stash"
+  fi
   echo "==> cloning OpenWrt $VERSION"
   git clone --depth=1 -b "$VERSION" https://github.com/openwrt/openwrt.git "$SRC"
 elif [ "$CHANNEL" = snapshots ]; then
