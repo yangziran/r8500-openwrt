@@ -59,6 +59,7 @@ jobs:
           [ -f "$BLOBS/brcmfmac4366b-pcie.netgear,r8500.bin" ] && exit 0
           [ -f blobs.tar.gz.gpg ] || { echo "::error::missing blobs.tar.gz.gpg"; exit 1; }
           [ -n "$BLOB_PASSPHRASE" ] || { echo "::error::BLOB_PASSPHRASE secret missing"; exit 1; }
+          mkdir -p "$BLOBS"
           printf '%s' "$BLOB_PASSPHRASE" | gpg --batch --yes \
             --pinentry-mode loopback --passphrase-fd 0 -d blobs.tar.gz.gpg | tar xzf - -C "$BLOBS"
           test -f "$BLOBS/brcmfmac4366b-pcie.netgear,r8500.bin"
