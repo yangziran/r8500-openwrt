@@ -19,6 +19,8 @@
 #   GH_PROXY=<prefix>|none   accelerator for the git-clone fallback of feed fetches
 #   FRESH=1                  make clean first: rebuild the kernel and every package from
 #                            source (toolchain kept), for release-grade images
+#   FWVER=v1                 firmware version written to /etc/r8500-release; the release
+#                            workflow passes the tag's v<N> (default: r<PKG_RELEASE>)
 #   GOPROXY=<url>            Go module proxy (default goproxy.cn; releases' toolchains
 #                            are too old for rolling Go packages, see GOTOOLCHAIN below)
 #
@@ -104,7 +106,9 @@ OTA_URL="${OTA_URL:-}"
 BUILD_DATE="${BUILD_DATE:-$(date +%s)}"
 case "$OTA_URL" in ''|http://*|https://*) ;; *) echo "OTA_URL must be an http(s) URL" >&2; exit 1 ;; esac
 case "$BUILD_DATE" in ''|*[!0-9]*) echo "BUILD_DATE must be epoch seconds" >&2; exit 1 ;; esac
-R8500_RELEASE="r$(sed -n 's/^PKG_RELEASE:=//p' "$ROOT/package/r8500-defaults/Makefile")"
+# 固件版本号：本地构建沿用 r8500-defaults 包的内部构建号（r25…）；公开发布时
+# 工作流传入 FWVER（v1、v2…），镜像自报的版本与 Release tag 用同一个编号。
+R8500_RELEASE="${FWVER:-r$(sed -n 's/^PKG_RELEASE:=//p' "$ROOT/package/r8500-defaults/Makefile")}"
 
 # Third-party software (passwall stack, mosdns, argon, small tools from
 # cooluc's build). THIRD_PARTY=0 skips the feeds and the package list.
@@ -462,6 +466,18 @@ PY
   rm -rf "$SRC/feeds.local/small/MentoHUST-OpenWrt-ipk" \
          "$SRC/feeds.local/small/openwrt-natmap" \
          "$SRC/feeds.local/small/sunpanel"
+  # small-package 还有几组同名包各带两份定义，`feeds install -a` 选中哪份取决于
+  # 目录遍历顺序（受文件系统影响）：本地与 CI、甚至 CI 的两次 run 之间都可能不同。
+  # v1 首发的 CI 构建就因此先选中过 apk 不认的 small/vlmcsd（svn1113）而失败。
+  # 固定保留补丁所依赖的那一份（other/lean、compat），删掉另一份，产物不再漂移。
+  #   vlmcsd               -> other/lean/vlmcsd（1113-r3，apk 合法）
+  #   luci-app-vlmcsd      -> other/lean/luci-app-vlmcsd（菜单与 uci-defaults 补丁的对象）
+  #   luci-app-argon-config-> luci-theme-argon/compat/（与主题同版本的 3.2.0）
+  #   luci-app-diskman     -> other/luci-app-diskman（菜单补丁的对象）
+  rm -rf "$SRC/feeds.local/small/vlmcsd" \
+         "$SRC/feeds.local/small/luci-app-vlmcsd" \
+         "$SRC/feeds.local/small/luci-app-argon-config" \
+         "$SRC/feeds.local/small/luci-app-diskman"
   rm -f  "$SRC/feeds.local/small/luci-app-oaf/root/usr/share/rpcd/acl.d/luci-app-oaf.json"
   cp "$SRC/feeds.conf.default" "$SRC/feeds.conf"
   cat >> "$SRC/feeds.conf" <<'EOF'
@@ -519,9 +535,10 @@ PYEOF
 )
   CERT_DAYS_NOW=$(sed -n 's/.*constexpr auto validity_days = \([0-9][0-9]*\);.*/\1/p' "$NGXUTIL")
   if [ "$CERT_DAYS_NOW" != "$CERT_DAYS" ]; then
-    sed -i -e "s/constexpr auto validity_days = 3 \* (365 + 31);/constexpr auto validity_days = $CERT_DAYS;/" \
-           -e "s/constexpr auto validity_days = 36500;/constexpr auto validity_days = $CERT_DAYS;/" \
-           "$NGXUTIL"
+    # 无论当前是上游表达式（3 * (365 + 31)）、旧的 36500 还是昨天算出的天数，
+    # 整行替换成今天算出的值——本地树里 feeds update 不一定还原已打补丁的文件，
+    # 只匹配上游表达式会跨天失效。
+    sed -i -E "s/^(constexpr auto validity_days = ).*;$/\1$CERT_DAYS;/" "$NGXUTIL"
     grep -Eq "constexpr auto validity_days = $CERT_DAYS;" "$NGXUTIL" || {
       echo "!! nginx-util 长期证书补丁未命中" >&2; exit 1; }
     rm -rf "$SRC"/build_dir/target-*/nginx-util-*
@@ -631,15 +648,8 @@ patch_ctrl small luci-app-wolplus luci-app-wolplus/luasrc/controller/wolplus.lua
   -e 's/_("Wake on LAN"), 95)/_("Wake on LAN"), 82)/' -- '_("Wake on LAN"), 82)' 'Wake on LAN order'
 patch_ctrl small luci-app-diskman other/luci-app-diskman/luasrc/controller/diskman.lua \
   -e 's/_("Disk Man"), 55)/_("Disk Man"), 51)/' -- '_("Disk Man"), 51)' 'DiskMan next to Mount Points'
-# vlmcsd 上游版本 "svn1113" 以字母开头：25.12 的 apk 打包直接拒收
-# （ERROR: package version is invalid；24.10 的 opkg 无此校验、minimal 不装
-# 第三方，所以只有 25.12 releases 会撞上）。历史产物 vlmcsd-1113-r3.apk 证明
-# 纯数字版本可用。版本只进 apk 元数据：下载 URL 行锚定回字面 svn1113，
-# tarball 与 PKG_HASH 均不变。
-patch_ctrl small vlmcsd vlmcsd/Makefile \
-  -e '/codeload.github.com\/Wind4/s/\$(PKG_VERSION)/svn1113/' \
-  -e 's/^PKG_VERSION:=svn1113$/PKG_VERSION:=1113/' \
-  -- 'PKG_VERSION:=1113' 'vlmcsd version for apk'
+# vlmcsd 的两份定义（small/vlmcsd 的 svn1113 版本与 other/lean/vlmcsd 的 1113 版本）
+# 已在 feed 准备阶段去重，只保留 apk 认可的 other/lean 那份，无需再改版本号。
 # vlmcsd 的出厂 uci-defaults 会往 WAN zone 加一条 tcp/1688 ACCEPT。本项目不运行
 # KMS，这条规则既无用又把端口暴露在公网；首启脚本也会清旧配置里的同名规则。
 patch_ctrl small luci-app-vlmcsd other/lean/luci-app-vlmcsd/root/etc/uci-defaults/luci-vlmcsd \
@@ -881,7 +891,12 @@ echo "==> make world (this takes a while)"
 # feed package fails that package only instead of aborting the whole world
 # build. Core assertions after defconfig still guarantee what we require;
 # a post-build manifest check below catches anything that silently vanished.
-make -j"$JOBS" IGNORE_ERRORS="n m" world || { echo "    world failed, retrying serially"; make -j1 IGNORE_ERRORS="n m" world V=s; }
+# make 的输出同时落盘：IGNORE_ERRORS 之下坏包只会被跳过而不会让构建报错退出，
+# 构建结束后要在日志里把它们找出来点名（见下方关键包断言前的 dropped 检查）。
+BUILD_LOG="$SRC/logs/r8500-build.log"
+mkdir -p "$SRC/logs"; : > "$BUILD_LOG"
+make -j"$JOBS" IGNORE_ERRORS="n m" world 2>&1 | tee -a "$BUILD_LOG" \
+  || { echo "    world failed, retrying serially"; make -j1 IGNORE_ERRORS="n m" world V=s 2>&1 | tee -a "$BUILD_LOG"; }
 
 # 7. Report + derive the .trx twin.
 #    Device/netgear declares IMAGES := chk only, but the .chk is just a
@@ -903,6 +918,18 @@ fi
 # Key-package assertion: with IGNORE_ERRORS a broken feed package could
 # silently vanish from the image. Fail loudly if any of these is missing.
 mf=$(ls bin/targets/bcm53xx/generic/*netgear_r8500*.manifest 2>/dev/null | head -1)
+# IGNORE_ERRORS 真正跳过了哪些包：make 自己会打印 "ERROR: package/... failed to
+# build"。并行首轮失败、串行重试成功的包会出现在日志里但仍在 manifest 中，不算；
+# 只点名确实没进最终镜像的。releases 通道不允许静默缺包。
+dropped=""
+for p in $(grep -oE 'ERROR: package/[^ ]+ failed to build' "$BUILD_LOG" 2>/dev/null \
+             | sed 's#.*/##; s# failed to build$##' | sort -u); do
+  grep -q "^$p - " "$mf" || dropped="$dropped $p"
+done
+if [ -n "$dropped" ]; then
+  echo "!! 编译失败并被 IGNORE_ERRORS 跳过，镜像里没有这些包:$dropped" >&2
+  [ "$CHANNEL" = releases ] && { echo "!! releases 通道不允许静默缺包" >&2; exit 1; }
+fi
 missing=""
 want_tp="luci-app-passwall luci-app-mosdns"; [ "$CHANNEL" = minimal ] && want_tp=""
 for want in luci-i18n-base-zh-cn r8500-defaults r8500-firmware dnsmasq-full \

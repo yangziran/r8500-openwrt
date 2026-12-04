@@ -100,7 +100,7 @@ ssh root@192.168.1.1 'sysupgrade -v -n /tmp/r8500.chk'
   自编完整版约 48–51 MiB，**救砖必须用手里的这两份**：
   - NETGEAR 官方 `R8500-V1.0.2.128_1.0.97.chk`（31.15 MiB，
     [官方下载](https://kb.netgear.com/000060249/R8500-Firmware-Version-1-0-2-128)）；
-  - 或任何 ≤32 MiB 的第三方 minimal 镜像。
+  - 或本仓库 minimal 通道的镜像（< 32 MiB）。
 - **OpenWrt 下 reset 按钮无效**（`gpio-key` 不工作），刷挂后直接上 nmrpflash。
 - **从 OpenWrt 回原厂只能用 nmrpflash**（原厂 Web UI 此时已不存在）。
   原厂 1.0.2.160（32.52 MiB）超限且有多枚未修复 CVE，救砖别用它。

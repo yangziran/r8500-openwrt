@@ -9,9 +9,9 @@
 
 用法：
   python3 tools/gen-pages.py --out site \
-      --release 25.12=v25.12.6-r25=images/25.12.6 \
-      --release 24.10=v24.10.8-r25=images/24.10.8 \
-      --manifest images/fw-25.12.json --manifest images/fw-24.10.json
+      --release releases:25.12=v1-25.12.6=dist/r8500-25.12-releases \
+      --release minimal:25.12=v1-25.12.6-minimal=dist/r8500-25.12-minimal \
+      --manifest site/fw-25.12.json --manifest site/fw-24.10.json
 """
 import argparse
 import hashlib
@@ -25,6 +25,8 @@ import time
 OWNER = "yangziran"
 REPO = "r8500-openwrt"
 PAGES = "https://%s.github.io/%s" % (OWNER, REPO)
+# 外链一律新开标签页，避免把下载站本身替换掉
+EXT = ' target="_blank" rel="noopener"'
 
 
 def sha256(path):
@@ -37,6 +39,11 @@ def sha256(path):
 
 def mib(n):
     return "%.1f MiB" % (n / 1048576.0)
+
+
+def ext_link(url, text):
+    """外链：新开标签页，不把下载站本身替换掉。"""
+    return '<a href="%s"%s>%s</a>' % (html.escape(url), EXT, html.escape(text))
 
 
 def read_stamp(path):
@@ -118,24 +125,25 @@ def main():
         gh = "https://github.com/%s/%s/releases/download/%s/" % (OWNER, REPO, tag)
         trs = ""
         for n, sz, h in rows:
-            links = "<a href=\"%s%s\">GitHub</a>" % (gh, html.escape(n))
+            links = "<a href=\"%s%s\"%s>GitHub</a>" % (gh, html.escape(n), EXT)
             if not a.no_mirror and n.endswith(".chk"):
                 links += " · <a href=\"dl/%s/%s\">镜像</a>" % (html.escape(tag), html.escape(n))
             trs += ("<tr><td><code>%s</code></td><td>%s</td><td><code>%s…</code></td><td>%s</td></tr>"
                     % (html.escape(n), mib(sz), h[:16], links))
         stamp_txt = ""
-        if stamp.get("BUILD_DATE", "0").isdigit() and int(stamp["BUILD_DATE"]) > 0:
+        bd = stamp.get("BUILD_DATE", "0")
+        if bd.isdigit() and int(bd) > 0:
             stamp_txt = "构建时间 <code>%s</code>（epoch %s）" % (
-                time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(int(stamp["BUILD_DATE"]))), stamp["BUILD_DATE"])
+                time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(int(bd))), bd)
         sections.setdefault(channel, []).append(
             "<h3>OpenWrt %s <span class=\"small\">（%s，%s）</span></h3>\n"
-            "<p>%s　·　%s　·　<a href=\"https://github.com/%s/%s/releases/tag/%s\">Release 页面</a></p>\n"
+            "<p>%s　·　%s　·　<a href=\"https://github.com/%s/%s/releases/tag/%s\"%s>Release 页面</a></p>\n"
             "<table><tr><th>文件</th><th>大小</th><th>sha256（前 16 位）</th><th>下载</th></tr>%s</table>"
             % (html.escape(branch), html.escape(tag), "内核 6.12" if branch.startswith("25") else "内核 6.6",
                stamp_txt,
-               ("<a href=\"%s\">在线升级清单 %s</a>" % (CHANNELS[channel][2].format(branch=branch), CHANNELS[channel][2].format(branch=branch)))
+               ("<a href=\"%s\"%s>在线升级清单 %s</a>" % (CHANNELS[channel][2].format(branch=branch), EXT, CHANNELS[channel][2].format(branch=branch)))
                if CHANNELS[channel][2] else "无在线升级（手动刷机）",
-               OWNER, REPO, html.escape(tag), trs))
+               OWNER, REPO, html.escape(tag), EXT, trs))
 
     mans = []
     for m in a.manifest:
@@ -152,38 +160,101 @@ def main():
         title, desc, _ = CHANNELS[ch]
         body_sections.append("<h2>%s</h2>\n<p class=\"small\">%s</p>\n%s"
                              % (html.escape(title), html.escape(desc), "\n".join(sections[ch])))
+    channel_table = (
+        "<table><tr><th>通道</th><th>说明</th><th>在线升级</th></tr>"
+        "<tr><td><b>正式版 Releases</b></td><td>基于 OpenWrt 最新 Releases tag 与软件包编译，含全部第三方软件（推荐）</td><td>✅</td></tr>"
+        "<tr><td><b>轻量版 Minimal</b></td><td>同一 tag，无第三方插件；约 18–20 MiB，小于 nmrpflash 的 32 MiB 上限，救砖时可直接刷</td><td>❌（手动刷机）</td></tr>"
+        "<tr><td><b>开发版 Snapshots</b></td><td>基于 openwrt-24.10 / 25.12 分支尖端编译，未真机回归，谨慎刷入（默认不发布）</td><td>✅</td></tr></table>"
+        "<p class=\"small\">每个通道都有 OpenWrt 24.10（内核 6.6）与 25.12（内核 6.12）两个分支的镜像；"
+        "按当前运行的分支选择，不跨分支升级。</p>")
+
     page = """<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>NETGEAR R8500 · OpenWrt 自构建固件</title>
-<style>%s</style>
+<style>%(css)s</style>
 </head>
 <body>
-<h1>NETGEAR R8500 · OpenWrt 自构建固件</h1>
-<p>给 NETGEAR R8500（bcm53xx，三频）的 OpenWrt 镜像：上游已把 R8500 标为不可选（<code>DEFAULT := n</code>），
-板级无线固件也不在官方树里；本项目补这两件事，其余跟随上游。源码与构建脚本：
-<a href="https://github.com/%s/%s">github.com/%s/%s</a>（GitHub Actions 自动构建）。</p>
+<h1>OpenWrt for NETGEAR R8500</h1>
+<p>适用于 Nighthawk X8 AC5300 三频路由器的 OpenWrt 自构建固件：上游已把 R8500 标为不可选
+（<code>DEFAULT := n</code>）、板级无线固件也不在官方树里，本项目补这两件事，其余跟随上游；
+由 GitHub Actions 自动构建。源码与构建脚本：%(repo)s。</p>
 
+<h2>版本信息</h2>
+%(channels)s
+
+<h2>默认信息</h2>
+<table>
+<tr><th>项</th><th>值</th></tr>
+<tr><td>管理地址</td><td><code>https://192.168.2.1</code>（http:// 会自动跳转；与上级网段冲突时自动换段）</td></tr>
+<tr><td>账户 / 密码</td><td><code>root</code> / 无（首次登录时设置）</td></tr>
+<tr><td>WiFi</td><td>三频出厂开放、<b>无密码</b>：SSID <code>R8500</code> / <code>R8500-5G-1</code> / <code>R8500-5G-2</code>；首次登录后请在「网络 → 无线」设置密码</td></tr>
+<tr><td>界面 / 时区</td><td>简体中文（bootstrap 主题）/ Asia/Shanghai</td></tr>
+</table>
+
+<h2>下载</h2>
+%(downloads)s
+
+<h2>基本状况</h2>
+<table>
+<tr><th>基本</th><th>状态</th><th>基本</th><th>状态</th></tr>
+<tr><td>三频 WiFi（2.4G / 5G-1 / 5G-2）</td><td>✅</td><td>LAN / WAN / 交换机 7 网口</td><td>✅</td></tr>
+<tr><td>USB 2.0 / 3.0 存储（ext4 / exFAT / NTFS3 / BTRFS / VFAT）</td><td>✅</td><td>在线 OTA 升级（正式版）</td><td>✅</td></tr>
+<tr><td>MosDNS 分流 + 去广告（默认运行）</td><td>✅</td><td>带宽监控 nlbwmon（默认运行）</td><td>✅</td></tr>
+<tr><td>IPv6 自适应（前缀委派 / 中继 / 仅 ULA）</td><td>✅</td><td>自签 HTTPS 证书 9999 年（一次生成）</td><td>✅</td></tr>
+<tr><td>保留配置升级（配置 / 证书 / SSH 密钥随升级保留）</td><td>✅</td><td>frpc / 反代下 LuCI 的 HTTPS 修复</td><td>✅</td></tr>
+<tr><td>Watchcat</td><td>❌ 双 NAT 下会周期性重启，已移除</td><td>attendedsysupgrade</td><td>❌ 会刷掉板级 blob，已移除</td></tr>
+<tr><td>锐捷认证</td><td>❌ 校园网专用，已移除</td><td>sing-box</td><td>❌ PassWall 不含，省约 15 MB</td></tr>
+</table>
+
+<h2>内置插件</h2>
+<table>
+<tr><th>插件</th><th>状态</th><th>插件</th><th>状态</th></tr>
+<tr><td>PassWall</td><td>✅</td><td>MosDNS</td><td>✅</td></tr>
+<tr><td>动态 DNS</td><td>✅</td><td>KMS 服务器</td><td>✅</td></tr>
+<tr><td>FRP 客户端</td><td>✅</td><td>ZeroTier</td><td>✅</td></tr>
+<tr><td>网络唤醒</td><td>✅</td><td>AirConnect</td><td>✅</td></tr>
+<tr><td>家长控制（应用过滤）</td><td>✅</td><td>IP 限速（EQoS）</td><td>✅</td></tr>
+<tr><td>Socat</td><td>✅</td><td>带宽监控（nlbwmon）</td><td>✅</td></tr>
+<tr><td>网络共享（SMB）</td><td>✅</td><td>USB 打印机</td><td>✅</td></tr>
+<tr><td>TTY 终端</td><td>✅</td><td>自定义命令</td><td>✅</td></tr>
+<tr><td>磁盘管理</td><td>✅</td><td>定时重启</td><td>✅</td></tr>
+<tr><td>文件管理器</td><td>✅</td><td>释放内存</td><td>✅</td></tr>
+<tr><td>UPnP</td><td>✅</td><td>Argon 主题（可选）</td><td>✅</td></tr>
+</table>
+<p class="small">除 MosDNS、带宽监控与（已配置时的）frpc 外，以上插件均已安装但默认不自启，需要时在「系统 → 启动项」打开；
+PassWall 不带节点、ZeroTier 不带 Network ID，需自行配置；UPnP 默认关闭。</p>
+
+<h2>固件刷写</h2>
 <div class="warn"><b>刷机前必读</b>：bcm53xx 只有一个 <code>firmware</code> 分区，没有 A/B 回退；
-本镜像约 48–51 MiB，超过 nmrpflash 的 32 MiB 上限，<b>不能用它自己救自己</b>。
-刷之前请先准备一个小于 32 MiB 的已知可用 <code>.chk</code>（原厂 1.0.2.128 约 31.15 MiB，或 cooluc minimal 约 19.38 MiB），
+正式版镜像约 48–51 MiB，超过 nmrpflash 的 32 MiB 上限，<b>不能用它自己救自己</b>。
+刷之前请先准备一个小于 32 MiB 的已知可用 <code>.chk</code>（原厂 1.0.2.128 约 31.15 MiB，或本站 minimal 通道的镜像），
 并确认 <code>board_name</code> 是 <code>netgear,r8500</code>。</div>
-
-<h2>文件怎么选</h2>
 <table>
 <tr><th>文件</th><th>用途</th></tr>
 <tr><td><code>*-squashfs.chk</code></td><td>原厂 Web 界面直接上传；OpenWrt 里 <code>sysupgrade</code>；nmrpflash 恢复</td></tr>
 <tr><td><code>*-squashfs.trx</code></td><td>同一镜像去掉 58 字节 NETGEAR 头：<code>sysupgrade</code> / <code>mtd write</code> / CFE TFTP</td></tr>
 <tr><td><code>*.manifest</code></td><td>镜像内的软件包清单</td></tr>
 </table>
-<p class="small">这里的镜像都是<b>通用版</b>：不含任何个人信息，LAN <code>192.168.2.1</code>，三频开放 WiFi
-（SSID <code>R8500</code> / <code>R8500-5G-1</code> / <code>R8500-5G-2</code>），root 无密码（首次登录设置）。
-刷完默认运行基础系统 + MosDNS（DNS 分流/去广告）；PassWall、ZeroTier、家长控制、DDNS、KMS、磁盘共享等
-已安装但默认不自启，需要时在「系统 → 启动项」打开。</p>
+<p>① 原厂固件：「高级 → 管理 → 路由器升级」上传 <code>.chk</code>；
+② 已在 OpenWrt：LuCI「系统 → 备份/升级」或 <code>sysupgrade /tmp/xxx.chk</code>（加 <code>-n</code> 不保留配置）；
+③ 救砖 / 恢复原厂：nmrpflash（见下节）。完整清单见 %(readme)s。</p>
 
-%s
+<h2>恢复官方固件（nmrpflash）</h2>
+<p>从 OpenWrt 回原厂只能用 nmrpflash（原厂 Web UI 此时已不存在）。准备：电脑一台、网线接路由器 <b>LAN1</b>、
+<code>nmrpflash</code>（Windows 需先装 WinPcap / Npcap）、原厂固件 %(stock)s
+（解出 <code>.chk</code>，31.15 MiB，刚好在 32 MiB 上限内；更新的 1.0.2.160 为 32.52 MiB，超限救不了砖）。</p>
+<ol>
+<li>电脑网卡设 <code>192.168.1.2 / 255.255.255.0</code>，网关 <code>192.168.1.1</code>；</li>
+<li><code>nmrpflash -L</code> 记下对应 192.168.1.2 的接口名（如 <code>net21</code>）；</li>
+<li>先输好命令但<b>别回车</b>：<code>nmrpflash -i net21 -f R8500-V1.0.2.128_1.0.97.chk -T 1800</code>；</li>
+<li>关机 → 开机 → <b>电源灯亮起约 5–7 秒时回车</b>（时机不对就重来，快几秒或慢几秒）；</li>
+<li>看到 <code>Reboot your device now.</code> 再断电重启。</li>
+</ol>
+<p class="small">nmrpflash 的 TFTP 上限约 32 MiB：超过的镜像（含本站正式版）刷不进去也救不回来，
+所以回退固件只能用上面这份原厂镜像或本站 minimal 通道。OpenWrt 下 reset 按钮无效，刷挂后直接走本流程。</p>
 
 <h2>在线升级</h2>
 <div class="ok">镜像内置「系统 → 在线升级」页面，读取本站的
@@ -192,16 +263,25 @@ def main():
 备用地址是本站的 <code>dl/</code> 副本；下载后校验 sha256，再经 <code>sysupgrade -T</code> 预检才刷写。</div>
 <p class="small">命令行等价操作：<code>ota check</code>（检查）→ <code>ota download</code>（下载到 /tmp 并校验）→
 LuCI 页面点「刷入」。勾选“保留配置”时，<code>/etc/config/*</code>、ZeroTier 节点身份（<code>/etc/zerotier/</code>）、
-dropbear 密钥会随升级保留；不勾选则是全新系统。个人配置请事先用「系统 → 备份/升级 → 生成备份」另行保存。</p>
+dropbear 密钥、nginx 证书会随升级保留；不勾选则是全新系统。个人配置请事先用「系统 → 备份/升级 → 生成备份」另行保存。</p>
 
 <footer>
-生成时间 %s UTC · 清单文件：%s · 本项目与 NETGEAR / Broadcom 无关，板级无线固件为设备自带专有固件，仅供自有设备使用。
+开源地址：%(repo)s · 生成时间 %(generated)s UTC · 清单文件：%(manifests)s<br>
+本项目与 NETGEAR / Broadcom 无关；板级无线固件为设备自带专有固件，仅供自有设备使用。
 </footer>
 </body>
 </html>
-""" % (CSS, OWNER, REPO, OWNER, REPO, "\n".join(body_sections),
-       time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()),
-       "、".join("<code>%s</code>" % html.escape(x) for x in mans) or "（无）")
+""" % dict(
+        css=CSS,
+        repo=ext_link("https://github.com/%s/%s" % (OWNER, REPO),
+                      "github.com/%s/%s" % (OWNER, REPO)),
+        channels=channel_table,
+        downloads="\n".join(body_sections),
+        readme=ext_link("https://github.com/%s/%s/blob/main/README.md" % (OWNER, REPO), "README"),
+        stock=ext_link("https://www.downloads.netgear.com/files/GDC/R8500/R8500-V1.0.2.128_1.0.97.zip",
+                       "R8500-V1.0.2.128_1.0.97.zip"),
+        generated=time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()),
+        manifests="、".join("<code>%s</code>" % html.escape(x) for x in mans) or "（无）")
 
     with open(os.path.join(a.out, "index.html"), "w", encoding="utf-8") as f:
         f.write(page)

@@ -9,6 +9,7 @@ on:
     paths:
       - 'r8500.seed'
       - 'r8500.packages'
+      - 'feeds.lock'
       - 'build.sh'
       - 'package/**'
       - '.github/workflows/check.yml'
