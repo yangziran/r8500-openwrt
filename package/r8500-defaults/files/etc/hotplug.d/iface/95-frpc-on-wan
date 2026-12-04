@@ -7,7 +7,13 @@
 
 [ "$ACTION" = "ifup" ] && [ "$INTERFACE" = "wan" ] || exit 0
 [ -f /etc/config/frpc ] && [ -x /etc/init.d/frpc ] || exit 0
-/etc/init.d/frpc enabled || exit 0
+# 以配置里的 enable 为准：rc.d 链接不随配置备份/还原保留，而出厂首启会按示例
+# 配置停用 frpc——还原个人配置后 rc.d 仍是停用状态，只看 rc.d 隧道就永远起不来
+#（真机测试 C 踩到）。配置没写 enable 时才回退到 rc.d 状态。
+case "$(uci -q get frpc.@init[0].enable)" in
+	0|false) exit 0 ;;
+	'') /etc/init.d/frpc enabled || exit 0 ;;
+esac
 [ "$(uci -q get frpc.common.server_addr)" = "127.0.0.1" ] && exit 0
 
 ( sleep 15; /etc/init.d/frpc restart ) >/dev/null 2>&1 &
