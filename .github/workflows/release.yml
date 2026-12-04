@@ -318,6 +318,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p site
+          GEN_ARGS=""
           for d in dist/r8500-*; do
             bc=${d#dist/r8500-}                 # <branch>-<channel>
             branch=${bc%%-*}; channel=${bc#*-}
@@ -365,9 +366,13 @@ jobs:
                 --out "site/${manifest}" \
                 --asset-url "https://api.github.com/repos/${{ github.repository }}/releases/assets/$id"
             fi
-            python3 tools/gen-pages.py --out site \
-              --release "${channel}:${branch}=${tag}=${d}" ${manifest:+--manifest "site/${manifest}"}
+            GEN_ARGS="$GEN_ARGS --release ${channel}:${branch}=${tag}=${d}"
+            [ -n "$manifest" ] && GEN_ARGS="$GEN_ARGS --manifest site/${manifest}"
           done
+          # 下载站必须一次性生成：循环里逐目录调用 gen-pages 会互相覆盖
+          # index.html，最后只剩字母序最后的通道（v1/v2 的页面都因此只显示了
+          # 25.12 正式版，24.10 与 minimal 的下载区丢失）。
+          python3 tools/gen-pages.py --out site $GEN_ARGS
           ls -la site site/dl/* 2>/dev/null || true
 
       - name: Configure Pages
