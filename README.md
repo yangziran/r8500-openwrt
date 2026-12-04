@@ -6,7 +6,7 @@ OpenWrt 24.10.2）。上游 OpenWrt 把 R8500 标记为 `DEFAULT := n`，官方�
 **OpenWrt 24.10 / 25.12 两个分支的自构建镜像**，由 GitHub Actions 自动构建：
 
 - 对上游只需两处改动：让 R8500 profile 可选 + 注入板级无线 blob；
-- push 自动校验配置（`CHECK_ONLY`），手动触发完整编译并发布 Release 与在线升级清单。
+- push 自动校验配置（`CHECK_ONLY`）；推版本 tag（或手动触发）完成编译并发布 Release 与在线升级清单。
 
 > ⚠️ **这是社区自维护固件，不是 NETGEAR 或 OpenWrt 官方产物。** 刷机有变砖风险，
 > 无串口条件下唯一的后路是 nmrpflash 救砖——刷之前请务必先读「刷机」一节。
@@ -14,6 +14,10 @@ OpenWrt 24.10.2）。上游 OpenWrt 把 R8500 标记为 `DEFAULT := n`，官方�
 **已验证状态**（截至 2026-12）：24.10.8 与 25.12.6 两个分支均已在真机刷机验证——
 三频 WiFi、USB 供电、7 网口、WAN/DNS/LuCI、IPv4 + IPv6 中继冷启动、在线升级端到端
 （含保留配置刷写）。
+
+> 说明：上述真机验证针对本地构建的镜像。Release 页的镜像自 v1 起由 GitHub Actions
+> 构建，使用同一套源码与锁定的第三方 feed，逐包对比与本地验证版一致；CI 产物本身
+> 尚未逐一真机回归。
 
 ---
 
@@ -150,10 +154,12 @@ FRESH=1 bash build.sh
 - **push 自动跑 check**：`CHECK_ONLY` 验证 defconfig 能保住 R8500 profile 与本地包，
   不编译，约 10 分钟。
 - **手动跑 Release**：Actions → Release R8500 → Run workflow
-  - `suffix`：发布号（与 `package/r8500-defaults/Makefile` 的 `PKG_RELEASE` 对应）；
+  - `branch`：`both` / `25.12` / `24.10`（发布哪些分支）；
+  - `version`：固件版本号（如 `v2`）；
   - `channels`：`releases` / `releases+minimal` / `releases+minimal+snapshots`；
   - `latest`：哪个分支的 Release 标记为 latest。
-  按通道 × 分支并行编译，自动建 Release、生成在线升级清单、发布 Pages 下载站。
+  按通道 × 分支并行编译，自动建 Release（同名 Release 会先删再建，可安全重跑）、
+  生成在线升级清单、发布 Pages 下载站。
 - **推 tag 自动发布**：**固件版本号从 v1 开始**（新仓库第一版就是 v1，与开发期的
   内部构建计数无关）——推 `v1` 一个 run 同时发布 24.10 与 25.12 两个版本
   （各出正式版 + minimal 版，Release tag 形如 `v1-24.10.8` / `v1-25.12.6`）；
