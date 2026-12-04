@@ -69,6 +69,8 @@ define Package/r8500-defaults/install
 	$(INSTALL_DATA) ./files/etc/r8500-release $(1)/etc/
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
 	$(INSTALL_BIN) ./files/etc/uci-defaults/99-r8500-defaults $(1)/etc/uci-defaults/
+	$(INSTALL_DIR) $(1)/etc/init.d
+	$(INSTALL_BIN) ./files/etc/init.d/r8500-usb-power $(1)/etc/init.d/
 	$(INSTALL_DIR) $(1)/etc/hotplug.d/iface
 	$(INSTALL_BIN) ./files/etc/hotplug.d/iface/90-r8500-ipguard $(1)/etc/hotplug.d/iface/
 	$(INSTALL_BIN) ./files/etc/hotplug.d/iface/95-frpc-on-wan $(1)/etc/hotplug.d/iface/

@@ -1,0 +1,13 @@
+#!/bin/sh /etc/rc.common
+# R8500 的 USB VBUS 在 chipcommon GPIO0（高有效），上游 DTS 未声明该供电脚
+#（R8000/R6300v2 有 vcc-gpio，R8500 从 4.4 时代就漏了，openwrt#15115），
+# 导致 USB 端口无电、插入设备不枚举。开机把 GPIO0 拉高给端口上电。
+# 若将来上游 DTS 补了 vcc-gpio（bcma-hcd 会占用 GPIO0），本脚本 export
+# 静默失败，无副作用。
+START=12
+
+start() {
+	echo 0 > /sys/class/gpio/export 2>/dev/null
+	echo out > /sys/class/gpio/gpio0/direction 2>/dev/null
+	echo 1 > /sys/class/gpio/gpio0/value 2>/dev/null
+}
