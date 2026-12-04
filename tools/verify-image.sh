@@ -108,6 +108,8 @@ with tempfile.TemporaryDirectory(prefix="r8500-verify-") as td:
         ok = f.is_file() and hashlib.sha256(f.read_bytes()).hexdigest() == digest
         check(ok, f"板级 blob {name} 哈希正确")
     check((out / "etc/uci-defaults/99-r8500-defaults").is_file(), "首启默认值脚本在镜像里")
+    check((out / "etc/init.d/r8500-usb-power").is_file(),
+          "USB 供电脚本在镜像里（R8500 的 VBUS 在 GPIO0，DTS 未声明，靠它上电）")
     check("r8500-release" in (out / "lib/upgrade/keep.d/r8500-defaults").read_text() and
           "/etc/r8500-release" not in "\n".join(l for l in (out / "lib/upgrade/keep.d/r8500-defaults").read_text().splitlines() if not l.startswith("#")),
           "构建戳不在保留列表里（否则 OTA 会把每次构建都当成新版）")
