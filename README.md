@@ -11,15 +11,22 @@ OpenWrt 24.10.2）。上游 OpenWrt 把 R8500 标记为 `DEFAULT := n`，官方�
 > ⚠️ **这是社区自维护固件，不是 NETGEAR 或 OpenWrt 官方产物。** 刷机有变砖风险，
 > 无串口条件下唯一的后路是 nmrpflash 救砖——刷之前请务必先读「刷机」一节。
 
-**已验证状态**（截至 2026-12）：24.10.8 与 25.12.6 两个分支均已在真机刷机验证——
-三频 WiFi、USB 供电、7 网口、WAN/DNS/LuCI、IPv4 + IPv6 中继冷启动、在线升级端到端
-（含保留配置刷写）。
+**已验证状态**（截至 2026-12）：24.10.8 与 25.12.6 两个分支均已在真机刷机验证
+（25.12 为发布版 v1–v4，24.10 为开发期构建）——三频 WiFi、7 网口、WAN/DNS/LuCI、IPv4 + IPv6 中继冷启动、在线升级端到端
+（含保留配置刷写）。**USB 端口供电自 v4 起修复**（v1–v3 不供电），25.12.6 通道
+已在真机验证。
 
 > 说明：v1-25.12.6 的 CI 产物已在真机完成回归：OTA 在线升级（保留配置）、上传镜像
 > 清配置刷机、配置备份还原三条路径均通过，升级/还原后网络、无线、DNS、frpc、证书等
 > 配置逐项保留并生效。清配置刷机暴露的两个出厂问题（25.12 无线 AP 默认禁用、LAN 未
-> 改段）已在 v2 修复；v1 出厂刷入后需在「网络 → 无线」手动启用射频。24.10 与 minimal
-> 通道的 CI 产物做了镜像级校验（tools/verify-image.sh）。
+> 改段）已在 v2 修复；v1 出厂刷入后需在「网络 → 无线」手动启用射频。USB 端口供电
+> （R8500 的供电脚 chipcommon GPIO0 上游设备树从未声明）在 **v4** 修复：固件内置
+> `r8500-usb-power` 开机自动上电，v1–v3 的 USB 不供电。v4 的四个镜像均已用
+> tools/verify-image.sh 做镜像级校验（含隐私基线）；24.10 与 minimal 通道的发布版
+> CI 产物目前只有镜像级校验，尚未上真机。
+>
+> **版本沿革**：v1 首发；v2 修复 25.12 清配置刷入后无线 AP 默认禁用、LAN 未改段，
+> 以及配置还原后 frpc 不自启；v3 无功能变化；**v4 修复 USB 端口供电**。请优先使用 v4。
 
 ---
 
@@ -35,7 +42,7 @@ OpenWrt 24.10.2）。上游 OpenWrt 把 R8500 标记为 `DEFAULT := n`，官方�
 | Web | nginx（`luci-nginx`）替代 uhttpd；经反向代理 / 隧道访问 LuCI 时 HTTP 跳转修复；自签 HTTPS 证书有效期至 9999 年，一次生成不再续期 |
 | 软件 | 软件源走清华 TUNA 镜像；时区 `Asia/Shanghai`，NTP 用国内源 |
 | 服务 | 开机自启白名单：基础系统 + **MosDNS** + **带宽监视**；其余扩展（DDNS、KMS、PassWall、ZeroTier、UPnP、AirConnect、WoL、EQoS、定时重启、网络共享、USB 打印机等）**已安装、不自启、不运行**，在「系统 → 启动项」打开即用 |
-| USB 存储 | `block-mount` + ext4 / exFAT / NTFS3 / BTRFS / VFAT 内核模块齐全，U 盘即插即用；磁盘管理 / 网络共享页面内置 |
+| USB 存储 | `block-mount` + ext4 / exFAT / NTFS3 / BTRFS / VFAT 内核模块齐全；端口供电自 v4 起由固件内置 `r8500-usb-power` 提供，U 盘即插即用；磁盘管理 / 网络共享页面内置 |
 | 排障 | `tcpdump` / `ethtool` / `drill` / `iperf3` 已内置；WAN 连接 20 秒后自动生成只读体检报告 `/tmp/r8500-wandiag.log` |
 | 在线升级 | LuCI「系统 → 在线升级」（OTA），只在本通道内提示新版本，支持保留配置刷写 |
 | 已移除 | watchcat（双 NAT 下会周期性重启整机）、attendedsysupgrade（会刷掉板级 blob）、锐捷认证、USB 无线网卡固件 |
@@ -222,7 +229,7 @@ tools/gen-pages.py          生成 GitHub Pages 下载站（纯静态页）
 - [cooluc R8500 归档站](https://r8500.cooluc.com/)（停更声明、完整版固件、
   [recovery 救砖步骤](https://r8500.cooluc.com/recovery/)）——本项目是其延续
 - [OpenWrt 设备页：Netgear R8500](https://openwrt.org/toh/netgear/r8500)
-- [上游 USB 供电问题与修复](https://github.com/openwrt/openwrt/issues/15115)
+- [上游 USB 供电问题 openwrt#15115](https://github.com/openwrt/openwrt/issues/15115)（上游未修复；本仓库 v4 起用固件内置 `r8500-usb-power` 解决）
 - [恩山原帖（R8500 刷机与更新日志）](https://www.right.com.cn/forum/thread-8362777-1-1.html)
 - [nmrpflash](https://github.com/jclehner/nmrpflash)（已测型号含 R8500、32 MiB TFTP 上限）
 - [R8000 用 nmrpflash 刷 OpenWrt `.chk` 的实例](https://forum.openwrt.org/t/fixed-23-05-0-netgear-r8000-build/175991/3)
