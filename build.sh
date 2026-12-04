@@ -538,7 +538,7 @@ PYEOF
     # 无论当前是上游表达式（3 * (365 + 31)）、旧的 36500 还是昨天算出的天数，
     # 整行替换成今天算出的值——本地树里 feeds update 不一定还原已打补丁的文件，
     # 只匹配上游表达式会跨天失效。
-    sed -i -E "s/^(constexpr auto validity_days = ).*;$/\1$CERT_DAYS;/" "$NGXUTIL"
+    sed -i -E "s/^([[:space:]]*constexpr auto validity_days = ).*;$/\1$CERT_DAYS;/" "$NGXUTIL"
     grep -Eq "constexpr auto validity_days = $CERT_DAYS;" "$NGXUTIL" || {
       echo "!! nginx-util 长期证书补丁未命中" >&2; exit 1; }
     rm -rf "$SRC"/build_dir/target-*/nginx-util-*

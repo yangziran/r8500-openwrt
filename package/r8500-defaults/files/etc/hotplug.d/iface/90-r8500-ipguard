@@ -31,7 +31,12 @@ for c in 192.168.2.1 192.168.30.1 192.168.31.1 192.168.50.1 \
 done
 [ -n "$next" ] || next="192.168.99.1"               # 候选全占用的兜底
 
-uci set network.lan.ipaddr="$next"
+# 25.12 起 lan.ipaddr 是 CIDR 列表（192.168.1.1/24），改写时保留前缀长度，
+# 否则 netifd 会按 /32 处理，LAN 直接断。
+case "$lan" in
+	*/*) uci set network.lan.ipaddr="$next/24" ;;
+	*)   uci set network.lan.ipaddr="$next" ;;
+esac
 uci commit network
 touch /etc/.r8500-ipguard
 logger -t r8500-ipguard "WAN gateway ${gw} shares the LAN subnet (${lan}) - LAN moved to ${next}; DHCP clients must reconnect"

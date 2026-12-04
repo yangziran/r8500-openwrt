@@ -139,7 +139,8 @@ with tempfile.TemporaryDirectory(prefix="r8500-verify-") as td:
     check(not list((out / "etc/nginx/conf.d").glob("*.crt")) and not list((out / "etc/nginx/conf.d").glob("*.key")),
           "不预置 TLS 证书（首启生成）")
     lan_ip = uci_get(out / "etc/config/network", "ipaddr")
-    check(lan_ip in (None, "192.168.1.1", "192.168.2.1"), f"LAN 是出厂地址（{lan_ip}）")
+    check(lan_ip in (None, "192.168.1.1", "192.168.1.1/24", "192.168.2.1", "192.168.2.1/24"),
+          f"LAN 是出厂地址（{lan_ip}）")
 
     priv = root / "private"
     if (priv / "etc/config").is_dir():

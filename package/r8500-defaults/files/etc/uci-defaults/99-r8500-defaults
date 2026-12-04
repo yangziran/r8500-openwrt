@@ -65,8 +65,12 @@ uci -q set luci.main.lang='zh_cn'
 #    仅当仍是固件生成的默认值 192.168.1.1 时才改——个人版镜像若经
 #    private/ 覆盖层预置了自己的网段，保持不动。
 #    上级若与 LAN 同段，由 /etc/hotplug.d/iface/90-r8500-ipguard 再探测换段。
-[ "$(uci -q get network.lan.ipaddr)" = "192.168.1.1" ] && \
-	uci -q set network.lan.ipaddr='192.168.2.1'
+# 25.12 起 board.d 生成的是 CIDR 列表（list ipaddr '192.168.1.1/24'），
+# 两种写法都要认（v1 出厂实测：等值比较永不命中，LAN 停在 192.168.1.1）。
+case "$(uci -q get network.lan.ipaddr)" in
+	192.168.1.1)    uci -q set network.lan.ipaddr='192.168.2.1' ;;
+	192.168.1.1/24) uci -q set network.lan.ipaddr='192.168.2.1/24' ;;
+esac
 
 # 4) 默认启用三频无线。此刻若 wireless 配置还没生成，交给
 #    /etc/hotplug.d/ieee80211/99-r8500-wifi 在射频出现时兜底。
