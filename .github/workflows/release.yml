@@ -338,6 +338,10 @@ jobs:
             cp "$d/${prefix}.manifest" "$out/${prefix}${infix}.manifest"
             cp "$d/config.buildinfo"  "$out/config-${ver}-${channel}.buildinfo"
             ( cd "$out" && sha256sum *.chk *.trx *.manifest > SHA256SUMS )
+            # Release 资产名是 basename、全局唯一：四份 SHA256SUMS 直接上传会
+            # 撞名（HTTP 422 ReleaseAsset.name already exists，v1.0.0 第二轮踩过）。
+            # 上传副本带 <ver>-<channel> 后缀；目录内仍保留原名供本地校验
+            cp "$out/SHA256SUMS" "assets/SHA256SUMS-${ver}-${channel}"
             rel_file="$d/${prefix}-squashfs.release"
             case "$channel" in
               snapshots)
@@ -397,7 +401,9 @@ jobs:
               echo "==> Release $FWVER 已存在，删除后重建（保留 git tag）"
               gh release delete "$FWVER" --yes
             fi
-            gh release create "$FWVER" assets/*-*/* \
+            gh release create "$FWVER" \
+              assets/*-*/*.chk assets/*-*/*.trx assets/*-*/*.manifest \
+              assets/*-*/*.buildinfo assets/SHA256SUMS-* \
               --title "R8500 OpenWrt ${FWVER}" --notes-file notes.md $latest
             # OTA 清单要等 Release 建好后才拿得到资产的 API 端点
             if [ -f ota.list ]; then
