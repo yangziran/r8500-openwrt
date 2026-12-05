@@ -157,8 +157,10 @@ fi
 # 9) zram 与报文调度：沿用旧固件实测值（R8500 实为 512MB RAM，122MB zstd 压缩交换）
 uci -q set system.@system[0].zram_size_mb='122'
 uci -q set system.@system[0].zram_comp_algo='zstd'
-uci -q set network.globals.packet_steering='2'
-uci -q set network.globals.steering_flows='128'
+#     RPS/报文调度默认双流：仅当配置里没有该值时才写（个人版覆盖层自带自己的
+#     network 文件，无条件写会在首启覆盖用户自己的值——v4 个人版实测踩中）
+uci -q get network.globals.packet_steering >/dev/null || uci -q set network.globals.packet_steering='2'
+uci -q get network.globals.steering_flows >/dev/null || uci -q set network.globals.steering_flows='128'
 
 # 10) 系统日志落盘：logread 在内存里、重启即丢；写到文件并保留 512KB，出问题有据可查。
 #     注：曾为"半夜不定时断网"加过缓解措施（watchcat ping 不通重启 WAN、公网 IP 变化 /

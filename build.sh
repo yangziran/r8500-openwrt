@@ -324,6 +324,9 @@ if [ "$PERSONAL" = 1 ]; then
   fi
   mkdir -p "$SRC/files"
   cp -a "$ROOT/private/." "$SRC/files/"
+  # 目录权限归一 755：umask 002 下 mkdir 出来的是 775（组可写），dropbear 会
+  # 逐级检查 authorized_keys 的父目录权限，组可写即拒收公钥（v4 个人版实测踩中）。
+  find "$SRC/files" -type d -exec chmod 755 {} +
   echo "    personal: overlaying private/ into the image"
 fi
 
