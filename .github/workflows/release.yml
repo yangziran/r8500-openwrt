@@ -333,7 +333,9 @@ jobs:
             # 加 <ver>-<channel> 后缀，SHA256SUMS 按变体目录各自生成
             cp "$chk"                 "$out/${prefix}${infix}-squashfs.chk"
             cp "${chk%.chk}.trx"      "$out/${prefix}${infix}-squashfs.trx"
-            cp "${chk%.chk}.manifest" "$out/${prefix}${infix}-squashfs.manifest"
+            # 注意：OpenWrt 产物里 .manifest 文件名不带 -squashfs（.chk/.trx/
+            # .release 才带），v1.0.0 首轮就因 cp: cannot stat 挂在 Release job
+            cp "$d/${prefix}.manifest" "$out/${prefix}${infix}.manifest"
             cp "$d/config.buildinfo"  "$out/config-${ver}-${channel}.buildinfo"
             ( cd "$out" && sha256sum *.chk *.trx *.manifest > SHA256SUMS )
             rel_file="$d/${prefix}-squashfs.release"
