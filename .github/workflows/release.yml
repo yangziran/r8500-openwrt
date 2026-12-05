@@ -54,6 +54,7 @@ permissions:
   contents: write
   pages: write
   id-token: write
+  actions: write   # release job 重跑前清理同名 github-pages artifact 需要
 
 concurrency:
   group: r8500-release
@@ -378,6 +379,21 @@ jobs:
         uses: actions/configure-pages@v5
         with:
           enabled: true
+
+      # 重跑失败 job 时 upload-pages-artifact 会再传一份同名 artifact，
+      # deploy-pages 要求恰好一个，重跑前必须清掉历史同名 artifact，
+      # 否则报 "Multiple artifacts named github-pages"（attempt 2 踩过）。
+      - name: Clean stale github-pages artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ids=$(gh api 'repos/${{ github.repository }}/actions/artifacts?per_page=100' \
+                --jq '[.artifacts[] | select(.name=="github-pages" and .expired==false) | .id] | .[]')
+          for id in $ids; do
+            echo "deleting stale github-pages artifact $id"
+            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id" || true
+          done
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
