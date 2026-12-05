@@ -17,12 +17,11 @@ name: Release R8500
 #     会因 tag 已存在而失败，先删旧 Release。
 #
 # 触发：
-#   * 推 tag 自动发布，**固件版本号从 v1 开始**（新仓库第一版就是 v1，与开发期
-#     内部构建计数无关）：
-#       v1        -> 一个 run 同时发 24.10 与 25.12（各出正式版 + minimal 版）
-#       v1-24.10  -> 只发 24.10
-#       v1-25.12  -> 只发 25.12
-#     生成的 Release tag 形如 v1-24.10.8 / v1-25.12.6（固件版本-OpenWrt 版本）。
+#   * 推 tag 自动发布，固件版本号用**语义化版本**（首个公开基线即 v1.0.0）：
+#       v1.0.0        -> 一个 run 同时发 24.10 与 25.12（各出正式版 + minimal 版）
+#       v1.0.0-24.10  -> 只发 24.10
+#       v1.0.0-25.12  -> 只发 25.12
+#     生成的 Release tag 形如 v1.0.0-24.10.8 / v1.0.0-25.12.6（固件版本-OpenWrt 版本）。
 #   * 手动：Actions → Release R8500 → Run workflow，可选分支 / 版本号 / 通道。
 
 on:
@@ -37,9 +36,9 @@ on:
         options: ['both', '25.12', '24.10']
         default: 'both'
       version:
-        description: '固件版本号，例如 v1（新仓库从 v1 开始）'
+        description: '固件版本号，例如 v1.0.0（语义化版本）'
         required: true
-        default: 'v1'
+        default: 'v1.0.0'
       channels:
         description: '发布哪些通道'
         type: choice
@@ -101,10 +100,10 @@ jobs:
               *)                channels='["releases","minimal","snapshots"]' ;;
             esac
           else
-            # tag 触发：v1 = 两分支都发；v1-24.10 / v1-25.12 = 只发对应分支
-            fwver=$(printf %s "$tag" | sed -nE 's/^(v[0-9]+)(-24\.10|-25\.12)?$/\1/p')
+            # tag 触发：v1.0.0 = 两分支都发；v1.0.0-24.10 / v1.0.0-25.12 = 只发对应分支
+            fwver=$(printf %s "$tag" | sed -nE 's/^(v[0-9]+(\.[0-9]+)*)(-24\.10|-25\.12)?$/\1/p')
             [ -n "$fwver" ] || {
-              echo "::error::tag 名须为 v<N>、v<N>-24.10 或 v<N>-25.12（如 v1 / v1-24.10 / v1-25.12），实际：$tag"
+              echo "::error::tag 名须为 v<semver>、v<semver>-24.10 或 v<semver>-25.12（如 v1.0.0 / v1.0.0-24.10 / v1.0.0-25.12），实际：$tag"
               exit 1; }
             case "$tag" in
               *-24.10) branches='["24.10"]' ;;
