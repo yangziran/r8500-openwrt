@@ -1,0 +1,11 @@
+# Verify with: sha256sum -c SHA256SUMS
+# The .chk is the 19.4 MB MINIMAL final image (blob source + local backup),
+# NOT the 75.9 MB full release from the archive site.
+# IMPORTANT: at 19.38 MiB it is also your serial-free nmrpflash RECOVERY image
+# (nmrpflash's TFTP cannot handle >32 MiB). Keep this file safe; the 75.9 MB
+# full release is NOT usable for recovery.
+# It is gitignored and kept only on your local disk; a fresh GitHub clone will
+# not have it, so `sha256sum -c` will report that line as missing. That is OK.
+bdf9d822f93f8ba180daf7be524be383cf62bb73d91291b80aedbe83076ebdf1  firmware/openwrt-24.10.2-bcm53xx-generic-netgear_r8500-squashfs.chk
+fcef1429212f1aa7583f76158c60513454eeffa205003d30f254603a242e5d25  package/r8500-firmware/files/lib/firmware/brcm/brcmfmac4366b-pcie.netgear,r8500.bin
+d963a1248815f301c5b0f82d751ed89b78911a396e32b56dac134b2761cfb45e  package/r8500-firmware/files/lib/firmware/brcm/brcmfmac4366c-pcie.netgear,r8500.bin
