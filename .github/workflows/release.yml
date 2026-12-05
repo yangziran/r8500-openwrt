@@ -17,11 +17,11 @@ name: Release R8500
 #     会因 tag 已存在而失败，先删旧 Release。
 #
 # 触发：
-#   * 推 tag 自动发布，固件版本号用**语义化版本**（首个公开基线即 v1.0.0）：
-#       v1.0.0        -> 一个 run 同时发 24.10 与 25.12（各出正式版 + minimal 版）
-#       v1.0.0-24.10  -> 只发 24.10
-#       v1.0.0-25.12  -> 只发 25.12
-#     生成的 Release tag 形如 v1.0.0-24.10.8 / v1.0.0-25.12.6（固件版本-OpenWrt 版本）。
+#   * 推 tag 自动发布，固件版本号用**语义化版本**（如 v1.0.1）：一次编译
+#     24.10 + 25.12 双分支 × releases / minimal 四变体，产出**一个合并
+#     Release**（tag 即 v1.0.1，全部变体资产 + 源码归档集中一处；minimal
+#     资产文件名带 -minimal 中缀防同名撞车）。
+#     snapshots 滚动开发版不进合并 Release，仍单独发 snap-<branch>-<date>。
 #   * 手动：Actions → Release R8500 → Run workflow，可选分支 / 版本号 / 通道。
 
 on:
@@ -101,16 +101,12 @@ jobs:
               *)                channels='["releases","minimal","snapshots"]' ;;
             esac
           else
-            # tag 触发：v1.0.0 = 两分支都发；v1.0.0-24.10 / v1.0.0-25.12 = 只发对应分支
-            fwver=$(printf %s "$tag" | sed -nE 's/^(v[0-9]+(\.[0-9]+)*)(-24\.10|-25\.12)?$/\1/p')
+            # tag 触发：推 v<semver> 一次发双分支（单一合并 Release）
+            fwver=$(printf %s "$tag" | sed -nE 's/^(v[0-9]+(\.[0-9]+)*)$/\1/p')
             [ -n "$fwver" ] || {
-              echo "::error::tag 名须为 v<semver>、v<semver>-24.10 或 v<semver>-25.12（如 v1.0.0 / v1.0.0-24.10 / v1.0.0-25.12），实际：$tag"
+              echo "::error::tag 名须为语义化版本（如 v1.0.1），实际：$tag"
               exit 1; }
-            case "$tag" in
-              *-24.10) branches='["24.10"]' ;;
-              *-25.12) branches='["25.12"]' ;;
-              *)       branches='["25.12","24.10"]' ;;
-            esac
+            branches='["25.12","24.10"]'
             channels='["releases","minimal"]'
             latest="25.12"     # latest 只给 25.12；24.10 的 Release 不标记 latest
             echo "::notice::tag 触发：fwver=$fwver branches=$branches latest=$latest"
@@ -310,65 +306,110 @@ jobs:
           pattern: r8500-*
           path: dist
 
-      - name: Create GitHub Releases and OTA manifests
+      - name: Create consolidated GitHub Release and OTA manifests
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FWVER: ${{ needs.setup.outputs.fwver }}
           LATEST: ${{ needs.setup.outputs.latest }}
         run: |
           set -euo pipefail
-          mkdir -p site
+          mkdir -p site assets
           GEN_ARGS=""
+          latest="--latest=false"
+          : > variants.md
           for d in dist/r8500-*; do
             bc=${d#dist/r8500-}                 # <branch>-<channel>
             branch=${bc%%-*}; channel=${bc#*-}
             chk=$(ls "$d"/*netgear_r8500-squashfs.chk)
             name=$(basename "$chk")
             ver=$(echo "$name" | sed -E 's/^openwrt-([0-9.]+)-.*/\1/')
-            rel=${name%.chk}
+            prefix="${name%-squashfs.chk}"      # openwrt-<ver>-...-netgear_r8500
+            infix=""
+            [ "$channel" = minimal ] && infix="-minimal"
+            [ "$channel" = snapshots ] && infix="-snapshot"
+            out="assets/$bc"; mkdir -p "$out"
+            # 合并到同一个 Release 后，不同变体的原始文件名会撞名（变体不在
+            # OpenWrt 镜像名里）：minimal/snapshots 加中缀，config.buildinfo
+            # 加 <ver>-<channel> 后缀，SHA256SUMS 按变体目录各自生成
+            cp "$chk"                 "$out/${prefix}${infix}-squashfs.chk"
+            cp "${chk%.chk}.trx"      "$out/${prefix}${infix}-squashfs.trx"
+            cp "${chk%.chk}.manifest" "$out/${prefix}${infix}-squashfs.manifest"
+            cp "$d/config.buildinfo"  "$out/config-${ver}-${channel}.buildinfo"
+            ( cd "$out" && sha256sum *.chk *.trx *.manifest > SHA256SUMS )
+            rel_file="$d/${prefix}-squashfs.release"
             case "$channel" in
-              releases)
-                tag="${FWVER}-${ver}"; pre=""; manifest="fw-${branch}.json" ;;
-              minimal)
-                tag="${FWVER}-${ver}-minimal"; pre=""; manifest="" ;;
               snapshots)
-                tag="snap-${branch}-$(date -u +%Y%m%d)"; pre="--prerelease"; manifest="fw-snap-${branch}.json" ;;
+                # 滚动开发版不进合并 Release，单独发 snap-<branch>-<date>
+                tag="snap-${branch}-$(date -u +%Y%m%d)"
+                if gh release view "$tag" >/dev/null 2>&1; then
+                  echo "==> $tag 已存在，删除后重建"
+                  gh release delete "$tag" --cleanup-tag --yes
+                fi
+                cat > snap-notes.md <<EOF
+          R8500 自构建固件，OpenWrt ${ver}，固件版本 ${FWVER}，通道 snapshots。通用版：不含任何个人信息。
+          - 开发版：基于 openwrt-${branch} 分支尖端编译，只做了镜像级校验，未真机回归
+          - 镜像文件名带 -snapshot 中缀，以 /etc/r8500-release 的 R8500_CHANNEL=snapshots 区分
+          EOF
+                gh release create "$tag" "$out"/* \
+                  --title "R8500 OpenWrt ${branch} snapshot $(date -u +%Y-%m-%d)" \
+                  --notes-file snap-notes.md --prerelease --latest=false
+                id=$(gh api "repos/${{ github.repository }}/releases/tags/$tag" \
+                     --jq ".assets[] | select(.name == \"${prefix}-snapshot-squashfs.chk\") | .id")
+                python3 tools/gen-ota-manifest.py \
+                  --chk "$out/${prefix}-snapshot-squashfs.chk" \
+                  --release-file "$rel_file" --tag "$tag" \
+                  --out "site/fw-snap-${branch}.json" \
+                  --asset-url "https://api.github.com/repos/${{ github.repository }}/releases/assets/$id"
+                GEN_ARGS="$GEN_ARGS --release snapshots:${branch}=${tag}=$out --manifest site/fw-snap-${branch}.json"
+                ;;
+              *)
+                echo "- **${ver} / ${channel}**：\`${prefix}${infix}-squashfs.chk\`（另有 .trx / .manifest / config.buildinfo / SHA256SUMS）" >> variants.md
+                GEN_ARGS="$GEN_ARGS --release ${channel}:${branch}=${FWVER}=$out"
+                if [ "$channel" = releases ]; then
+                  printf '%s\t%s\t%s\t%s\n' "$branch" "${prefix}-squashfs.chk" "$rel_file" "$out" >> ota.list
+                  [ "$branch" = "$LATEST" ] && latest="--latest"
+                fi
+                ;;
             esac
-            ( cd "$d" && sha256sum *.chk *.trx *.manifest > SHA256SUMS )
-            cat > notes.md <<EOF
-          R8500 自构建固件，OpenWrt ${ver}，固件版本 ${FWVER}，通道 ${channel}。通用版：不含任何个人信息。
-          - \`.chk\`：原厂 Web UI / sysupgrade / nmrpflash；\`.trx\`：去掉 58 字节头的同一镜像
-          - 在线升级清单：${manifest:-无（minimal 不带 OTA 页）}（GitHub Pages）
-          - 刷前确认 board_name=netgear,r8500；镜像 > 32 MiB，nmrpflash 救不了它自己，
-            请自备 < 32 MiB 的回退 .chk（原厂 1.0.2.128，或本仓库 minimal 通道的镜像）
-          EOF
-            [ "$channel" = snapshots ] && cat >> notes.md <<EOF
-          - 开发版：基于 openwrt-${branch} 分支尖端编译（镜像文件名与正式版相同，
-            以本 tag 与 /etc/r8500-release 的 R8500_CHANNEL=snapshots 区分），
-            只做了镜像级校验，未真机回归
-          EOF
-            latest_flag="--latest=false"
-            [ "$channel" = releases ] && [ "$branch" = "$LATEST" ] && latest_flag="--latest"
-            # 同名 Release 已存在（上次 run 中途失败残留）时先删再建，保证整个
-            # release job 可以安全重跑；--cleanup-tag 连 git tag 一起删
-            if gh release view "$tag" >/dev/null 2>&1; then
-              echo "==> $tag 已存在，删除后重建"
-              gh release delete "$tag" --cleanup-tag --yes
-            fi
-            gh release create "$tag" "$d"/*.chk "$d"/*.trx "$d"/*.manifest "$d"/config.buildinfo "$d"/SHA256SUMS \
-              --title "R8500 OpenWrt ${ver} (${FWVER}, ${channel})" --notes-file notes.md \
-              $latest_flag $pre
-            if [ -n "$manifest" ]; then
-              id=$(gh api "repos/${{ github.repository }}/releases/tags/$tag" \
-                     --jq ".assets[] | select(.name == \"$name\") | .id")
-              python3 tools/gen-ota-manifest.py --chk "$chk" \
-                --release-file "$d/${rel}.release" --tag "$tag" \
-                --out "site/${manifest}" \
-                --asset-url "https://api.github.com/repos/${{ github.repository }}/releases/assets/$id"
-            fi
-            GEN_ARGS="$GEN_ARGS --release ${channel}:${branch}=${tag}=${d}"
-            [ -n "$manifest" ] && GEN_ARGS="$GEN_ARGS --manifest site/${manifest}"
           done
+          if [ -s variants.md ]; then
+            cat > notes.md <<EOF
+          R8500 自构建固件 ${FWVER}：OpenWrt 双分支（24.10 / 25.12）× releases / minimal 通道，
+          **一个版本一个 Release**——全部变体资产与源码归档集中于此。通用版：不含任何个人信息。
+
+          ## 变体
+          EOF
+            cat variants.md >> notes.md
+            cat >> notes.md <<EOF
+
+          - \`.chk\`：原厂 Web UI / sysupgrade / nmrpflash；\`.trx\`：去掉 58 字节头的同一镜像
+          - minimal 变体文件名带 \`-minimal\` 中缀；无第三方插件、不带 OTA 页，体积约 19 MiB，
+            可作 nmrpflash 回退镜像
+          - 刷前确认 board_name=netgear,r8500；完整版镜像 > 32 MiB，nmrpflash 救不了它自己，
+            请自备 < 32 MiB 的回退 .chk（原厂 1.0.2.128，或本 Release 的 minimal 镜像）
+          - 在线升级清单：fw-24.10.json / fw-25.12.json（GitHub Pages 下载站）
+          EOF
+            # 已存在（上次 run 中途失败残留，或重发同版本）时先删再建；
+            # 不加 --cleanup-tag，保留用户推上来的 git tag
+            if gh release view "$FWVER" >/dev/null 2>&1; then
+              echo "==> Release $FWVER 已存在，删除后重建（保留 git tag）"
+              gh release delete "$FWVER" --yes
+            fi
+            gh release create "$FWVER" assets/*-*/* \
+              --title "R8500 OpenWrt ${FWVER}" --notes-file notes.md $latest
+            # OTA 清单要等 Release 建好后才拿得到资产的 API 端点
+            if [ -f ota.list ]; then
+              while IFS=$'\t' read -r branch fname rel_file outdir; do
+                id=$(gh api "repos/${{ github.repository }}/releases/tags/$FWVER" \
+                     --jq ".assets[] | select(.name == \"$fname\") | .id")
+                python3 tools/gen-ota-manifest.py --chk "$outdir/${fname}" \
+                  --release-file "$rel_file" --tag "$FWVER" \
+                  --out "site/fw-${branch}.json" \
+                  --asset-url "https://api.github.com/repos/${{ github.repository }}/releases/assets/$id"
+                GEN_ARGS="$GEN_ARGS --manifest site/fw-${branch}.json"
+              done < ota.list
+            fi
+          fi
           # 下载站必须一次性生成：循环里逐目录调用 gen-pages 会互相覆盖
           # index.html，最后只剩字母序最后的通道（v1/v2 的页面都因此只显示了
           # 25.12 正式版，24.10 与 minimal 的下载区丢失）。

@@ -56,7 +56,9 @@ PassWall 不带任何节点；ZeroTier 不带 Network ID——都需自行配置
 
 ## 下载与升级
 
-- **GitHub Releases**：按通道发布，每个 Release 提供 `.chk` / `.trx` 与 `SHA256SUMS`
+- **GitHub Releases**：**一个版本一个合并 Release**——24.10 / 25.12 两分支 ×
+  releases / minimal 通道的全部资产集中在一个 Release 里，每个变体提供
+  `.chk` / `.trx` 与 `SHA256SUMS`（minimal 变体文件名带 `-minimal` 中缀）
   - `releases` — 完整版：OpenWrt 最新 release tag + 全部第三方软件，带在线升级（推荐）
   - `minimal` — 最小版：同一 tag，无第三方插件（官方源的 ddns / frpc / upnp / ksmbd /
     ttyd 等仍在），无在线升级；约 19 MiB，**小于 32 MiB，nmrpflash 可直接刷**
@@ -167,14 +169,15 @@ FRESH=1 bash build.sh
   - `version`：固件版本号（如 `v2`）；
   - `channels`：`releases` / `releases+minimal` / `releases+minimal+snapshots`；
   - `latest`：哪个分支的 Release 标记为 latest。
-  按通道 × 分支并行编译，自动建 Release（同名 Release 会先删再建，可安全重跑）、
-  生成在线升级清单、发布 Pages 下载站。
+  按通道 × 分支并行编译，自动建**一个合并 Release**（同名会先删再建，可安全
+  重跑）、生成在线升级清单、发布 Pages 下载站。
 - **推 tag 自动发布**：固件版本号用**语义化版本**（首个公开基线即 `v1.0.0`；
-  此前的 v1–v4 为早期不规范编号）——推 `v1.0.0` 一个 run 同时发布 24.10 与
-  25.12 两个版本（各出正式版 + minimal 版，Release tag 形如 `v1.0.0-24.10.8` /
-  `v1.0.0-25.12.6`）；`v1.0.0-24.10` / `v1.0.0-25.12` 只发对应分支。tag 触发
-  通道固定 `releases+minimal`，latest 只标 25.12；需要 snapshots 等非默认组合
-  仍走手动触发。
+  此前的 v1–v4 为早期不规范编号）——推 `v1.0.1` 一个 run 编译 24.10 与
+  25.12 两个分支 × releases / minimal 四变体，产出**一个合并 Release**
+  （tag 即 `v1.0.1`，全部变体资产与源码归档集中一处，minimal 资产文件名带
+  `-minimal` 中缀防同名撞车）。tag 触发通道固定 `releases+minimal`，合并
+  Release 标 latest；snapshots 滚动开发版不进合并 Release，单独发
+  `snap-<branch>-<date>`，需要时走手动触发。
 
 ### 关于专有无线固件（blob）
 
