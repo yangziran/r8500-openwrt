@@ -10,4 +10,9 @@ start() {
 	echo 0 > /sys/class/gpio/export 2>/dev/null
 	echo out > /sys/class/gpio/gpio0/direction 2>/dev/null
 	echo 1 > /sys/class/gpio/gpio0/value 2>/dev/null
+	# 上游 R8500 设备树声明了 usb2/usb3 两个 LED（chipcommon GPIO17/18，低有效）
+	# 却没给 default-trigger，导致供电/数据正常但指示灯常灭。这里按"供电指示"点亮。
+	for l in bcm53xx:white:usb2 bcm53xx:white:usb3; do
+		echo 1 > "/sys/class/leds/$l/brightness" 2>/dev/null
+	done
 }
