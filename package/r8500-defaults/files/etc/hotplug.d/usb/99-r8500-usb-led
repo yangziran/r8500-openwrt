@@ -1,0 +1,21 @@
+#!/bin/sh
+# R8500 USB 指示灯：按设备实际所在控制器独立点亮，插哪个口亮哪个灯。
+# 上游设备树把 usb2/usb3 两个 LED 挂在 chipcommon GPIO17/18（低有效），
+# 但没给 default-trigger，所以永不驱动。这里通过 sysfs 直接写 brightness。
+#   物理 USB2 口 = EHCI 18021000.usb + OHCI 18022000.usb → bcm53xx:white:usb2
+#   物理 USB3 口 = xHCI 18023000.usb                      → bcm53xx:white:usb3
+[ "$ACTION" = add ] || [ "$ACTION" = remove ] || exit 0
+sleep 1		# add 等设备节点就绪；remove 等残留节点清掉
+
+u2=0
+u3=0
+for d in /sys/bus/usb/devices/[0-9]*-[1-9]*; do
+	[ -d "$d" ] || continue
+	case "$(readlink -f "$d")" in
+		*18021000.usb*|*18022000.usb*) u2=1 ;;
+		*18023000.usb*) u3=1 ;;
+	esac
+done
+
+echo "$u2" > /sys/class/leds/bcm53xx:white:usb2/brightness 2>/dev/null
+echo "$u3" > /sys/class/leds/bcm53xx:white:usb3/brightness 2>/dev/null
