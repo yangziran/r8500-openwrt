@@ -47,6 +47,10 @@ r8500_wifi_enable() {
 		set -- $spec
 		l="/sys/class/leds/bcm53xx:white:$1"
 		[ -e "$l/link" ] || continue
+		if [ "$(cat "$l/device_name" 2>/dev/null)" != "$2" ]; then
+			echo netdev > "$l/trigger" 2>/dev/null
+			echo "$2" > "$l/device_name" 2>/dev/null
+		fi
 		echo 1 > "$l/link" 2>/dev/null
 		echo 1 > "$l/tx" 2>/dev/null
 		echo 1 > "$l/rx" 2>/dev/null
