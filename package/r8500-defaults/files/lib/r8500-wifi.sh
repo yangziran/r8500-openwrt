@@ -40,6 +40,17 @@ r8500_wifi_enable() {
 		uci -q set "wireless.default_$s.ieee80211k=1"
 		uci -q set "wireless.default_$s.bss_transition=1"
 	done
+	# 三频 LED：6.12 的 netdev 触发器用 link/tx/rx 布尔属性（没有 mode 文件）。
+	# link=1 → 射频在就常亮；tx/rx=1 → 有数据流时闪烁；射频关闭 carrier down → 灭。
+	# 注意：重设 device_name 会把这三个标志清零，所以只在首次绑定后设置标志。
+	for spec in "2ghz phy1-ap0" "5ghz-1 phy2-ap0" "5ghz-2 phy0-ap0"; do
+		set -- $spec
+		l="/sys/class/leds/bcm53xx:white:$1"
+		[ -e "$l/link" ] || continue
+		echo 1 > "$l/link" 2>/dev/null
+		echo 1 > "$l/tx" 2>/dev/null
+		echo 1 > "$l/rx" 2>/dev/null
+	done
 	uci commit wireless
 	return 0
 }
