@@ -16,6 +16,11 @@ luci-app-mosdns
 luci-theme-argon
 luci-app-argon-config
 
+# --- 无线：DAWN 分布式 AP 引导（802.11k/v band steering）。
+# 装而不启：默认不自启不运行，要合并 SSID 的用户在「系统 → 启动项」开启 dawn。
+# 仅正式版通道（THIRD_PARTY=1）带入；依赖 wpad-mbedtls 的 WNM（seed 已换 full 变体）。
+luci-app-dawn
+
 # --- 系统工具 ---
 luci-app-diskman
 luci-app-autoreboot

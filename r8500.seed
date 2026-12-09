@@ -83,7 +83,11 @@ CONFIG_PACKAGE_dnsmasq-full=y
 # no NVRAM/CLM), but brcmfmac prefers the board-specific names.
 CONFIG_PACKAGE_r8500-firmware=y
 CONFIG_PACKAGE_kmod-brcmfmac=y
-CONFIG_PACKAGE_wpad-basic-mbedtls=y
+# wpad 用完整变体：含 WNM(802.11v)，DAWN 的主动引导依赖它
+# （basic 变体实测拒收 bss_transition；注意 kconfig 行尾不能有注释）
+CONFIG_PACKAGE_wpad-mbedtls=y
+# target 默认自带 basic 版，必须显式关掉，否则两个 wpad 撞 PROVIDES
+# CONFIG_PACKAGE_wpad-basic-mbedtls is not set
 CONFIG_PACKAGE_nvram=y
 CONFIG_PACKAGE_iwinfo=y
 

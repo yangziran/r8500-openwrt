@@ -228,7 +228,7 @@ else
 for s in ddns kms vlmcsd passwall passwall_server xray haproxy microsocks \
          zerotier luci-zerotier appfilter eqos luci_socat socat \
          p910nd usb_printer wsdd2 ksmbd miniupnpd airconnect etherwake \
-         autoreboot smartdns; do
+         autoreboot smartdns dawn; do
 	[ -f "/etc/init.d/$s" ] || continue
 	sh "/etc/init.d/$s" disable 2>/dev/null
 	sh "/etc/init.d/$s" stop 2>/dev/null
