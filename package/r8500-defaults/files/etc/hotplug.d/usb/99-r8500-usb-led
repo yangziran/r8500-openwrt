@@ -4,6 +4,10 @@
 # 但没给 default-trigger，所以永不驱动。这里通过 sysfs 直接写 brightness。
 #   物理 USB2 口 = EHCI 18021000.usb + OHCI 18022000.usb → bcm53xx:white:usb2
 #   物理 USB3 口 = xHCI 18023000.usb                      → bcm53xx:white:usb3
+# 硬件限制（2026-12-09 实测）：两个物理口的 USB2 数据线并到同一个 EHCI 口
+# （18021000.usb/usb1/1-1），USB2 设备插哪个物理口在 sysfs 里完全一样。
+# 本脚本只能按“控制器/速度”区分：USB3 设备（xHCI/3-1）独立点灯；
+# USB2 设备固定点 usb2 灯，无法按物理口区分——这是硬件拓扑，不是软件问题。
 [ "$ACTION" = add ] || [ "$ACTION" = remove ] || exit 0
 sleep 1		# add 等设备节点就绪；remove 等残留节点清掉
 
