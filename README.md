@@ -41,7 +41,7 @@ OpenWrt 24.10.2）。上游 OpenWrt 把 R8500 标记为 `DEFAULT := n`，官方�
 | IPv6 | 自适应：上游委派前缀→服务器模式分 /64；光猫路由模式→中继（NDP 代理）；上游不通→仅 ULA，不产生"有地址却不通"的黑洞 |
 | Web | nginx（`luci-nginx`）替代 uhttpd；经反向代理 / 隧道访问 LuCI 时 HTTP 跳转修复；自签 HTTPS 证书有效期至 9999 年，一次生成不再续期 |
 | 软件 | 软件源走清华 TUNA 镜像；时区 `Asia/Shanghai`，NTP 用国内源 |
-| 服务 | 开机自启白名单：基础系统 + **MosDNS** + **带宽监视**；其余扩展（DDNS、KMS、PassWall、ZeroTier、UPnP、AirConnect、WoL、EQoS、定时重启、网络共享、USB 打印机等）**已安装、不自启、不运行**，在「系统 → 启动项」打开即用 |
+| 服务 | 开机自启白名单：基础系统 + **MosDNS** + **带宽监视**；其余扩展（DDNS、KMS、PassWall、ZeroTier、UPnP、AirConnect、WoL、EQoS、定时重启、网络共享、USB 打印机、DAWN 双频引导等）**已安装、不自启、不运行**，在「系统 → 启动项」打开即用 |
 | USB 存储 | `block-mount` + ext4 / exFAT / NTFS3 / BTRFS / VFAT 内核模块齐全；端口供电自 v4 起由固件内置 `r8500-usb-power` 提供，U 盘即插即用；磁盘管理 / 网络共享页面内置 |
 | 排障 | `tcpdump` / `ethtool` / `drill` / `iperf3` 已内置；WAN 连接 20 秒后自动生成只读体检报告 `/tmp/r8500-wandiag.log` |
 | 在线升级 | LuCI「系统 → 在线升级」（OTA），只在本通道内提示新版本，支持保留配置刷写 |
