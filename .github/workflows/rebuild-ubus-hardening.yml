@@ -1,0 +1,956 @@
+# 一次性任务（三版通用 6 构建按序更新线上；个人 6 构建在本地编译，不进公网）
+name: Rebuild 3 versions with nginx-mod-ubus hardening (one-off)
+'on':
+  workflow_dispatch: null
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+  actions: write
+concurrency:
+  group: r8500-release
+  cancel-in-progress: false
+env:
+  BUILD_DEPS: build-essential clang flex bison g++ gawk gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev libelf-dev zlib1g-dev python3 python3-setuptools python3-pip rsync swig unzip file wget ccache qemu-utils subversion squashfs-tools
+  BLOBS: package/r8500-firmware/files/lib/firmware/brcm
+jobs:
+  b24:
+    name: Build ${ matrix.channel } (v24.10.8 ubus-hardened)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - branch: '24.10'
+          channel: releases
+          ota: https://yangziran.github.io/r8500-openwrt/fw-24.10.json
+          feeds: locked
+        - branch: '24.10'
+          channel: minimal
+          ota: ''
+          feeds: locked
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 1
+    - name: Reject plaintext blobs in a public repo
+      if: ${{ !github.event.repository.private }}
+      run: |
+        mapfile -t found < <(find "$BLOBS" -type f -name '*.bin' 2>/dev/null || true)
+        if [ ${#found[@]} -gt 0 ]; then
+          echo "::error::Public repo must not contain the proprietary .bin files."
+          printf '  leaked: %s\n' "${found[@]}"
+          exit 1
+        fi
+    - name: Prepare proprietary blobs
+      env:
+        BLOB_PASSPHRASE: ${{ secrets.BLOB_PASSPHRASE }}
+      run: |
+        set -euo pipefail
+        if [ -f "$BLOBS/brcmfmac4366b-pcie.netgear,r8500.bin" ] &&
+           [ -f "$BLOBS/brcmfmac4366c-pcie.netgear,r8500.bin" ]; then
+          echo "::notice::blobs already present"
+          exit 0
+        fi
+        [ -f blobs.tar.gz.gpg ] || { echo "::error::missing blobs.tar.gz.gpg"; exit 1; }
+        [ -n "$BLOB_PASSPHRASE" ] || { echo "::error::BLOB_PASSPHRASE secret missing"; exit 1; }
+        mkdir -p "$BLOBS"
+        printf '%s' "$BLOB_PASSPHRASE" | gpg --batch --yes \
+          --pinentry-mode loopback --passphrase-fd 0 -d blobs.tar.gz.gpg | tar xzf - -C "$BLOBS"
+        test -f "$BLOBS/brcmfmac4366b-pcie.netgear,r8500.bin"
+    - name: Maximize build space
+      id: disk
+      run: |
+        set -euo pipefail
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /usr/lib/jvm \
+                    /usr/local/share/powershell /usr/share/swift /opt/ghc \
+                    /usr/lib/google-cloud-sdk /usr/local/.ghcup || true
+        sudo find /opt -mindepth 1 -maxdepth 1 ! -name '*runner*' \
+             -exec rm -rf {} + || true
+        sudo swapoff -a || true
+        sudo rm -f /swapfile
+        if [ -d /mnt ]; then
+          sudo dd if=/dev/zero of=/mnt/swapfile bs=1G count=4 status=none || true
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile >/dev/null && sudo swapon /mnt/swapfile || true
+        fi
+        BUILD_ROOT="${{ github.workspace }}/_build"
+        root_dev=$(df / | awk 'NR==2 {print $1}')
+        mnt_dev=$(df /mnt 2>/dev/null | awk 'NR==2 {print $1}')
+        if [ -n "$mnt_dev" ] && [ "$root_dev" != "$mnt_dev" ]; then
+          mnt_free=$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')
+          root_free=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          mnt_size=$(( ${mnt_free:-0} - 6 )); root_size=$(( ${root_free:-0} - 3 ))
+          if [ "$mnt_size" -gt 2 ] && [ "$root_size" -gt 2 ]; then
+            if ( set -e
+                 sudo truncate -s "${mnt_size}G" /mnt/mnt.img
+                 sudo truncate -s "${root_size}G" /root.img
+                 sudo losetup /dev/loop6 /mnt/mnt.img
+                 sudo losetup /dev/loop7 /root.img
+                 sudo pvcreate /dev/loop6 /dev/loop7
+                 sudo vgcreate buildvg /dev/loop6 /dev/loop7
+                 sudo lvcreate -n build -l 100%FREE buildvg
+                 sudo mkfs.xfs -f -q /dev/mapper/buildvg-build
+                 sudo mkdir -p /builder
+                 sudo mount /dev/mapper/buildvg-build /builder
+                 sudo chown -R "$(id -un)" /builder ); then
+              BUILD_ROOT=/builder
+            else
+              echo "::warning::LVM setup failed, falling back to $BUILD_ROOT"
+            fi
+          fi
+        fi
+        mkdir -p "$BUILD_ROOT"
+        echo "root=$BUILD_ROOT" >> "$GITHUB_OUTPUT"
+        echo "BUILD_ROOT=$BUILD_ROOT" >> "$GITHUB_ENV"
+        echo "SRC=$BUILD_ROOT/openwrt" >> "$GITHUB_ENV"
+        echo "CCACHE_DIR=$BUILD_ROOT/.ccache" >> "$GITHUB_ENV"
+        df -h
+    - name: Install build dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y $BUILD_DEPS
+    - name: Cache bucket
+      id: cachekey
+      run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+    - name: Restore download / ccache
+      uses: actions/cache@v4
+      with:
+        path: |
+          ${{ steps.disk.outputs.root }}/openwrt/dl
+          ${{ steps.disk.outputs.root }}/.ccache
+        key: ubus-h-${{ matrix.branch }}-${{ matrix.channel }}-${{ steps.cachekey.outputs.week }}-${{ hashFiles('build.sh', 'r8500.seed', 'r8500.packages', 'feeds.lock', 'package/r8500-firmware/Makefile', 'package/r8500-defaults/Makefile', 'package/r8500-defaults/files/**', 'patches/**') }}
+        restore-keys: |
+          ubus-h-${{ matrix.branch }}-${{ matrix.channel }}-
+          r8500-${{ matrix.branch }}-${{ matrix.channel }}-
+          r8500-${{ matrix.branch }}-
+    - name: Build stamp
+      id: stamp
+      run: echo "date=$(date +%s)" >> "$GITHUB_OUTPUT"
+    - name: Compile (universal)
+      env:
+        BRANCH: ${{ matrix.branch }}
+        CHANNEL: ${{ matrix.channel }}
+        ALLOW_FLASH: '1'
+        FEEDS: ${{ matrix.feeds }}
+        OTA_URL: ${{ matrix.ota }}
+        BUILD_DATE: ${{ steps.stamp.outputs.date }}
+        FWVER: v24.10.8
+        VERSION: v24.10.8
+        PERSONAL: '0'
+      run: |
+        set -euo pipefail
+        git config --global user.name 'actions'
+        git config --global user.email 'action@github.com'
+        cp r8500.seed ci.seed
+        echo 'CONFIG_CCACHE=y' >> ci.seed
+        MODE=flash SEED="$PWD/ci.seed" bash build.sh
+    - name: Privacy guard
+      run: |
+        set -euo pipefail
+        [ ! -d private ] || { echo "::error::private/ must never exist in this repo"; exit 1; }
+        [ ! -e "$SRC/files" ] || { echo "::error::$SRC/files exists - personal overlay leaked"; exit 1; }
+        echo "universal image, no personal overlay"
+    - name: Collect artefacts
+      run: |
+        set -euo pipefail
+        mkdir -p out
+        d="$SRC/bin/targets/bcm53xx/generic"
+        cp "$d"/*netgear_r8500-squashfs.chk out/
+        cp "$d"/*netgear_r8500-squashfs.trx out/
+        cp "$d"/*netgear_r8500.manifest out/
+        cp "$d"/*netgear_r8500-squashfs.release out/
+        cp "$SRC/.config" out/config.buildinfo
+        ls -lh out/
+    - name: Verify image
+      run: tools/verify-image.sh "${{ matrix.channel }}" out/*netgear_r8500-squashfs.chk
+    - uses: actions/upload-artifact@v4
+      with:
+        name: ubus-h-v24.10.8-${{ matrix.channel }}
+        path: out/
+        retention-days: 7
+        if-no-files-found: error
+  r24:
+    name: Replace Release v24.10.8 + manifests/Pages
+    needs: b24
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4
+    - name: Download v24.10.8 releases artefact
+      uses: actions/download-artifact@v4
+      with:
+        name: ubus-h-v24.10.8-releases
+        path: dist/releases
+    - name: Download v24.10.8 minimal artefact
+      uses: actions/download-artifact@v4
+      with:
+        name: ubus-h-v24.10.8-minimal
+        path: dist/minimal
+    - name: Package 10 assets, replace Release v24.10.8 and update OTA/Pages
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        BRANCH: '24.10'
+        OWRT_VER: v24.10.8
+        FWVER: v24.10.8
+        UPDATE_OTA: '1'
+        LATEST_FLAG: --latest=false
+        GITHUB_SHA: ${{ github.sha }}
+      run: |
+        set -euo pipefail
+        mkdir -p out-assets site
+        GEN_ARGS=""
+
+        # Layout flat asset set with exact same 10 basenames convention as release.yml
+        for ch in releases minimal; do
+          d="dist/$ch"
+          chk=$(ls "$d"/*netgear_r8500-squashfs.chk | head -1)
+          name=$(basename "$chk")
+          ver=$(echo "$name" | sed -E 's/^openwrt-([0-9.]+)-.*/\1/')
+          prefix="${name%-squashfs.chk}"
+          infix=""
+          [ "$ch" = minimal ] && infix="-minimal"
+          out="out-assets/$ch"; mkdir -p "$out"
+          cp "$chk"                 "$out/${prefix}${infix}-squashfs.chk"
+          cp "${chk%.chk}.trx"      "$out/${prefix}${infix}-squashfs.trx"
+          cp "$d/${prefix}.manifest" "$out/${prefix}${infix}.manifest"
+          cp "$d/config.buildinfo"  "$out/config-${ver}-${ch}.buildinfo"
+          ( cd "$out" && sha256sum *.chk *.trx *.manifest > SHA256SUMS )
+          cp "$out/SHA256SUMS" "out-assets/SHA256SUMS-${ver}-${ch}"
+        done
+
+        ASSETS_DIR=out-assets
+        # gh release create accepts files; flat unique basenames: gather all into one upload dir
+        mkdir -p upload
+        for ch in releases minimal; do
+          cp out-assets/$ch/*.chk out-assets/$ch/*.trx out-assets/$ch/*.manifest out-assets/$ch/*.buildinfo upload/
+        done
+        cp out-assets/SHA256SUMS-* upload/
+        cnt=$(ls -1 upload | wc -l)
+        [ "$cnt" -eq 10 ] || { echo "::error::expected 10 assets, got $cnt"; ls -la upload; exit 1; }
+
+        cat > notes.md <<EOF
+        R8500 自构建固件 **OpenWrt ${OWRT_VER}**（通用版，不含任何个人信息），本 Release 已编入 \`nginx-mod-ubus\` \`list\` 安全加固补丁。
+
+        ## 本版加固说明
+        - 项目 Web 栈为 \`luci-nginx\`（\`nginx-mod-ubus\`），不受 uhttpd 补丁（GHSA-788h-w5m4-j5xv）覆盖；本版通过 \`patches/packages/nginx/nginx-mod-ubus/100-ubus-list-hardening.patch\` 直接加固了 \`/ubus\` \`list\` 处理。
+        - 加固内容：参数必须为 NUL 结尾字符串、单次最多 512 个路径并去重、单次响应 blob 软上限 2 MiB、全部嵌套表/字符串写入判错（杜绝 16 MiB 溢出堆破坏或截断结果）、JSON-RPC 批处理累计响应内存上限 2 MiB，并修复了错误响应路径的输出链/线程安全问题。
+        - 为便于区分，\`nginx-mod-ubus\` 包的 \`PKG_RELEASE\` 比同版上游包 +1；镜像已通过 \`verify-image.sh\` 校验二进制模块内含加固标记。
+
+        ## 通道说明
+        EOF
+        printf -- '- OpenWrt 版本：**%s**；本次重发固件版本号/tag：**%s**\n' "$OWRT_VER" "$FWVER" >> notes.md
+        if [ "$UPDATE_OTA" = "1" ]; then
+          echo '- 在线升级（OTA）：本版为对应分支当前 OTA 通道推送版本，已同步更新分支升级清单与 Pages 下载站。' >> notes.md
+        else
+          echo "- 在线升级（OTA）：本版仅更新同名 Release 镜像供手动下载/重刷；本分支在线升级清单 \`fw-${BRANCH}.json\` 保持指向该分支最新点版本（\`v25.12.7\`），不指回 ${OWRT_VER}。" >> notes.md
+        fi
+        cat >> notes.md <<'EOF'
+
+        ## 刷机提示
+        - 仅限 `netgear,r8500`；`.chk` 用于原厂 Web UI / sysupgrade / nmrpflash，`.trx` 为去 58 字节头的同一镜像。
+        - minimal 镜像文件名带 `-minimal` 中缀（约 19–20 MiB，< 32 MiB，可作 nmrpflash 回退镜像），不带 OTA 页。
+        - 正式版镜像 > 32 MiB，**不能用 nmrpflash 刷**；bcm53xx 单 `firmware` 分区无 A/B 回退，刷前请备份配置并确认手上有可用的 < 32 MiB 回退镜像（或本 Release 的 minimal 镜像）。
+        EOF
+
+        gh release delete "$FWVER" --cleanup-tag --yes || true
+        gh release create "$FWVER" upload/* \
+          --target "$GITHUB_SHA" \
+          --title "R8500 OpenWrt ${FWVER}" \
+          --notes-file notes.md $LATEST_FLAG
+
+        # Sanity check new release has 10 uploaded assets
+        n_up=$(gh api "repos/${{ github.repository }}/releases/tags/$FWVER" --jq '[.assets[] | select(.state == "uploaded")] | length')
+        [ "$n_up" = "10" ] || { echo "::error::Release $FWVER uploaded assets=$n_up, expected 10"; exit 1; }
+
+        if [ "$UPDATE_OTA" = "1" ]; then
+          full_chk=$(ls dist/releases/*netgear_r8500-squashfs.chk | head -1)
+          rel_file="${full_chk%.chk}.release"
+          [ -f "$rel_file" ] || { echo "::error::missing .release stamp $rel_file"; exit 1; }
+          fname=$(basename "$full_chk")
+          asset_url=$(gh api "repos/${{ github.repository }}/releases/tags/$FWVER" --jq ".assets[] | select(.name == \"$fname\") | .url")
+          python3 tools/gen-ota-manifest.py \
+            --chk "$full_chk" --release-file "$rel_file" --tag "$FWVER" \
+            --out "site/fw-${BRANCH}.json" --asset-url "$asset_url"
+
+          # Regression guard vs live manifest
+          mf="fw-${BRANCH}.json"
+          if curl -fsSL "https://yangziran.github.io/r8500-openwrt/$mf?nocache=$(date +%s)" -o "$mf.live" 2>/dev/null; then
+            if python3 - "site/$mf" "$mf.live" <<'PYGUARD'
+        import json, sys
+        a = json.load(open(sys.argv[1]))["netgear,r8500"][0]
+        b = json.load(open(sys.argv[2]))["netgear,r8500"][0]
+        sys.exit(0 if int(b.get("build_date", 0)) > int(a.get("build_date", 0)) else 1)
+        PYGUARD
+            then
+              echo "::warning::线上 $mf 的 build_date 比本次构建更新，保留线上清单"
+              cp "$mf.live" "site/$mf"
+            fi
+          fi
+          rm -f "$mf.live"
+        fi
+
+        # Preserve other branches' manifests from live Pages (with cache-buster)
+        for mf in fw-25.12.json fw-24.10.json fw-snap-25.12.json fw-snap-24.10.json; do
+          if [ ! -f "site/$mf" ]; then
+            if curl -fsSL "https://yangziran.github.io/r8500-openwrt/$mf?nocache=$(date +%s)" -o "site/$mf.tmp" 2>/dev/null; then
+              mv "site/$mf.tmp" "site/$mf"
+              echo "==> preserved live manifest: $mf"
+            else
+              rm -f "site/$mf.tmp"
+            fi
+          fi
+        done
+
+        if [ "$UPDATE_OTA" = "1" ]; then
+          python3 tools/gen-pages.py --out site \
+            --release "releases:${BRANCH}=${FWVER}=dist/releases" \
+            --release "minimal:${BRANCH}=${FWVER}=dist/minimal" \
+            --manifest "site/fw-${BRANCH}.json"
+          ls -la site
+        else
+          ls -la upload
+        fi
+    - name: Configure Pages
+      uses: actions/configure-pages@v5
+      with:
+        enabled: true
+    - name: Clean stale github-pages artifacts
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        ids=$(gh api 'repos/${{ github.repository }}/actions/artifacts?per_page=100' \
+              --jq '[.artifacts[] | select(.name=="github-pages" and .expired==false) | .id] | .[]')
+        for id in $ids; do
+          echo "deleting stale github-pages artifact $id"
+          gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id" || true
+        done
+    - name: Upload Pages artifact
+      uses: actions/upload-pages-artifact@v3
+      with:
+        path: site
+    - name: Deploy Pages
+      uses: actions/deploy-pages@v4
+  b25126:
+    name: Build ${ matrix.channel } (v25.12.6 ubus-hardened)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - branch: '25.12'
+          channel: releases
+          ota: https://yangziran.github.io/r8500-openwrt/fw-25.12.json
+          feeds: locked
+        - branch: '25.12'
+          channel: minimal
+          ota: ''
+          feeds: locked
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 1
+    - name: Reject plaintext blobs in a public repo
+      if: ${{ !github.event.repository.private }}
+      run: |
+        mapfile -t found < <(find "$BLOBS" -type f -name '*.bin' 2>/dev/null || true)
+        if [ ${#found[@]} -gt 0 ]; then
+          echo "::error::Public repo must not contain the proprietary .bin files."
+          printf '  leaked: %s\n' "${found[@]}"
+          exit 1
+        fi
+    - name: Prepare proprietary blobs
+      env:
+        BLOB_PASSPHRASE: ${{ secrets.BLOB_PASSPHRASE }}
+      run: |
+        set -euo pipefail
+        if [ -f "$BLOBS/brcmfmac4366b-pcie.netgear,r8500.bin" ] &&
+           [ -f "$BLOBS/brcmfmac4366c-pcie.netgear,r8500.bin" ]; then
+          echo "::notice::blobs already present"
+          exit 0
+        fi
+        [ -f blobs.tar.gz.gpg ] || { echo "::error::missing blobs.tar.gz.gpg"; exit 1; }
+        [ -n "$BLOB_PASSPHRASE" ] || { echo "::error::BLOB_PASSPHRASE secret missing"; exit 1; }
+        mkdir -p "$BLOBS"
+        printf '%s' "$BLOB_PASSPHRASE" | gpg --batch --yes \
+          --pinentry-mode loopback --passphrase-fd 0 -d blobs.tar.gz.gpg | tar xzf - -C "$BLOBS"
+        test -f "$BLOBS/brcmfmac4366b-pcie.netgear,r8500.bin"
+    - name: Maximize build space
+      id: disk
+      run: |
+        set -euo pipefail
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /usr/lib/jvm \
+                    /usr/local/share/powershell /usr/share/swift /opt/ghc \
+                    /usr/lib/google-cloud-sdk /usr/local/.ghcup || true
+        sudo find /opt -mindepth 1 -maxdepth 1 ! -name '*runner*' \
+             -exec rm -rf {} + || true
+        sudo swapoff -a || true
+        sudo rm -f /swapfile
+        if [ -d /mnt ]; then
+          sudo dd if=/dev/zero of=/mnt/swapfile bs=1G count=4 status=none || true
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile >/dev/null && sudo swapon /mnt/swapfile || true
+        fi
+        BUILD_ROOT="${{ github.workspace }}/_build"
+        root_dev=$(df / | awk 'NR==2 {print $1}')
+        mnt_dev=$(df /mnt 2>/dev/null | awk 'NR==2 {print $1}')
+        if [ -n "$mnt_dev" ] && [ "$root_dev" != "$mnt_dev" ]; then
+          mnt_free=$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')
+          root_free=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          mnt_size=$(( ${mnt_free:-0} - 6 )); root_size=$(( ${root_free:-0} - 3 ))
+          if [ "$mnt_size" -gt 2 ] && [ "$root_size" -gt 2 ]; then
+            if ( set -e
+                 sudo truncate -s "${mnt_size}G" /mnt/mnt.img
+                 sudo truncate -s "${root_size}G" /root.img
+                 sudo losetup /dev/loop6 /mnt/mnt.img
+                 sudo losetup /dev/loop7 /root.img
+                 sudo pvcreate /dev/loop6 /dev/loop7
+                 sudo vgcreate buildvg /dev/loop6 /dev/loop7
+                 sudo lvcreate -n build -l 100%FREE buildvg
+                 sudo mkfs.xfs -f -q /dev/mapper/buildvg-build
+                 sudo mkdir -p /builder
+                 sudo mount /dev/mapper/buildvg-build /builder
+                 sudo chown -R "$(id -un)" /builder ); then
+              BUILD_ROOT=/builder
+            else
+              echo "::warning::LVM setup failed, falling back to $BUILD_ROOT"
+            fi
+          fi
+        fi
+        mkdir -p "$BUILD_ROOT"
+        echo "root=$BUILD_ROOT" >> "$GITHUB_OUTPUT"
+        echo "BUILD_ROOT=$BUILD_ROOT" >> "$GITHUB_ENV"
+        echo "SRC=$BUILD_ROOT/openwrt" >> "$GITHUB_ENV"
+        echo "CCACHE_DIR=$BUILD_ROOT/.ccache" >> "$GITHUB_ENV"
+        df -h
+    - name: Install build dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y $BUILD_DEPS
+    - name: Cache bucket
+      id: cachekey
+      run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+    - name: Restore download / ccache
+      uses: actions/cache@v4
+      with:
+        path: |
+          ${{ steps.disk.outputs.root }}/openwrt/dl
+          ${{ steps.disk.outputs.root }}/.ccache
+        key: ubus-h-${{ matrix.branch }}-${{ matrix.channel }}-${{ steps.cachekey.outputs.week }}-${{ hashFiles('build.sh', 'r8500.seed', 'r8500.packages', 'feeds.lock', 'package/r8500-firmware/Makefile', 'package/r8500-defaults/Makefile', 'package/r8500-defaults/files/**', 'patches/**') }}
+        restore-keys: |
+          ubus-h-${{ matrix.branch }}-${{ matrix.channel }}-
+          r8500-${{ matrix.branch }}-${{ matrix.channel }}-
+          r8500-${{ matrix.branch }}-
+    - name: Build stamp
+      id: stamp
+      run: echo "date=$(date +%s)" >> "$GITHUB_OUTPUT"
+    - name: Compile (universal)
+      env:
+        BRANCH: ${{ matrix.branch }}
+        CHANNEL: ${{ matrix.channel }}
+        ALLOW_FLASH: '1'
+        FEEDS: ${{ matrix.feeds }}
+        OTA_URL: ${{ matrix.ota }}
+        BUILD_DATE: ${{ steps.stamp.outputs.date }}
+        FWVER: v25.12.6
+        VERSION: v25.12.6
+        PERSONAL: '0'
+      run: |
+        set -euo pipefail
+        git config --global user.name 'actions'
+        git config --global user.email 'action@github.com'
+        cp r8500.seed ci.seed
+        echo 'CONFIG_CCACHE=y' >> ci.seed
+        MODE=flash SEED="$PWD/ci.seed" bash build.sh
+    - name: Privacy guard
+      run: |
+        set -euo pipefail
+        [ ! -d private ] || { echo "::error::private/ must never exist in this repo"; exit 1; }
+        [ ! -e "$SRC/files" ] || { echo "::error::$SRC/files exists - personal overlay leaked"; exit 1; }
+        echo "universal image, no personal overlay"
+    - name: Collect artefacts
+      run: |
+        set -euo pipefail
+        mkdir -p out
+        d="$SRC/bin/targets/bcm53xx/generic"
+        cp "$d"/*netgear_r8500-squashfs.chk out/
+        cp "$d"/*netgear_r8500-squashfs.trx out/
+        cp "$d"/*netgear_r8500.manifest out/
+        cp "$d"/*netgear_r8500-squashfs.release out/
+        cp "$SRC/.config" out/config.buildinfo
+        ls -lh out/
+    - name: Verify image
+      run: tools/verify-image.sh "${{ matrix.channel }}" out/*netgear_r8500-squashfs.chk
+    - uses: actions/upload-artifact@v4
+      with:
+        name: ubus-h-v25.12.6-${{ matrix.channel }}
+        path: out/
+        retention-days: 7
+        if-no-files-found: error
+    needs: r24
+    if: always()
+  r25126:
+    name: Replace Release v25.12.6 (assets only, OTA unchanged)
+    needs: b25126
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4
+    - name: Download v25.12.6 releases artefact
+      uses: actions/download-artifact@v4
+      with:
+        name: ubus-h-v25.12.6-releases
+        path: dist/releases
+    - name: Download v25.12.6 minimal artefact
+      uses: actions/download-artifact@v4
+      with:
+        name: ubus-h-v25.12.6-minimal
+        path: dist/minimal
+    - name: Package 10 assets, replace Release v25.12.6 (keep OTA manifest unchanged)
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        BRANCH: '25.12'
+        OWRT_VER: v25.12.6
+        FWVER: v25.12.6
+        UPDATE_OTA: '0'
+        LATEST_FLAG: --latest=false
+        GITHUB_SHA: ${{ github.sha }}
+      run: |
+        set -euo pipefail
+        mkdir -p out-assets site
+        GEN_ARGS=""
+
+        # Layout flat asset set with exact same 10 basenames convention as release.yml
+        for ch in releases minimal; do
+          d="dist/$ch"
+          chk=$(ls "$d"/*netgear_r8500-squashfs.chk | head -1)
+          name=$(basename "$chk")
+          ver=$(echo "$name" | sed -E 's/^openwrt-([0-9.]+)-.*/\1/')
+          prefix="${name%-squashfs.chk}"
+          infix=""
+          [ "$ch" = minimal ] && infix="-minimal"
+          out="out-assets/$ch"; mkdir -p "$out"
+          cp "$chk"                 "$out/${prefix}${infix}-squashfs.chk"
+          cp "${chk%.chk}.trx"      "$out/${prefix}${infix}-squashfs.trx"
+          cp "$d/${prefix}.manifest" "$out/${prefix}${infix}.manifest"
+          cp "$d/config.buildinfo"  "$out/config-${ver}-${ch}.buildinfo"
+          ( cd "$out" && sha256sum *.chk *.trx *.manifest > SHA256SUMS )
+          cp "$out/SHA256SUMS" "out-assets/SHA256SUMS-${ver}-${ch}"
+        done
+
+        ASSETS_DIR=out-assets
+        # gh release create accepts files; flat unique basenames: gather all into one upload dir
+        mkdir -p upload
+        for ch in releases minimal; do
+          cp out-assets/$ch/*.chk out-assets/$ch/*.trx out-assets/$ch/*.manifest out-assets/$ch/*.buildinfo upload/
+        done
+        cp out-assets/SHA256SUMS-* upload/
+        cnt=$(ls -1 upload | wc -l)
+        [ "$cnt" -eq 10 ] || { echo "::error::expected 10 assets, got $cnt"; ls -la upload; exit 1; }
+
+        cat > notes.md <<EOF
+        R8500 自构建固件 **OpenWrt ${OWRT_VER}**（通用版，不含任何个人信息），本 Release 已编入 \`nginx-mod-ubus\` \`list\` 安全加固补丁。
+
+        ## 本版加固说明
+        - 项目 Web 栈为 \`luci-nginx\`（\`nginx-mod-ubus\`），不受 uhttpd 补丁（GHSA-788h-w5m4-j5xv）覆盖；本版通过 \`patches/packages/nginx/nginx-mod-ubus/100-ubus-list-hardening.patch\` 直接加固了 \`/ubus\` \`list\` 处理。
+        - 加固内容：参数必须为 NUL 结尾字符串、单次最多 512 个路径并去重、单次响应 blob 软上限 2 MiB、全部嵌套表/字符串写入判错（杜绝 16 MiB 溢出堆破坏或截断结果）、JSON-RPC 批处理累计响应内存上限 2 MiB，并修复了错误响应路径的输出链/线程安全问题。
+        - 为便于区分，\`nginx-mod-ubus\` 包的 \`PKG_RELEASE\` 比同版上游包 +1；镜像已通过 \`verify-image.sh\` 校验二进制模块内含加固标记。
+
+        ## 通道说明
+        EOF
+        printf -- '- OpenWrt 版本：**%s**；本次重发固件版本号/tag：**%s**\n' "$OWRT_VER" "$FWVER" >> notes.md
+        if [ "$UPDATE_OTA" = "1" ]; then
+          echo '- 在线升级（OTA）：本版为对应分支当前 OTA 通道推送版本，已同步更新分支升级清单与 Pages 下载站。' >> notes.md
+        else
+          echo "- 在线升级（OTA）：本版仅更新同名 Release 镜像供手动下载/重刷；本分支在线升级清单 \`fw-${BRANCH}.json\` 保持指向该分支最新点版本（\`v25.12.7\`），不指回 ${OWRT_VER}。" >> notes.md
+        fi
+        cat >> notes.md <<'EOF'
+
+        ## 刷机提示
+        - 仅限 `netgear,r8500`；`.chk` 用于原厂 Web UI / sysupgrade / nmrpflash，`.trx` 为去 58 字节头的同一镜像。
+        - minimal 镜像文件名带 `-minimal` 中缀（约 19–20 MiB，< 32 MiB，可作 nmrpflash 回退镜像），不带 OTA 页。
+        - 正式版镜像 > 32 MiB，**不能用 nmrpflash 刷**；bcm53xx 单 `firmware` 分区无 A/B 回退，刷前请备份配置并确认手上有可用的 < 32 MiB 回退镜像（或本 Release 的 minimal 镜像）。
+        EOF
+
+        gh release delete "$FWVER" --cleanup-tag --yes || true
+        gh release create "$FWVER" upload/* \
+          --target "$GITHUB_SHA" \
+          --title "R8500 OpenWrt ${FWVER}" \
+          --notes-file notes.md $LATEST_FLAG
+
+        # Sanity check new release has 10 uploaded assets
+        n_up=$(gh api "repos/${{ github.repository }}/releases/tags/$FWVER" --jq '[.assets[] | select(.state == "uploaded")] | length')
+        [ "$n_up" = "10" ] || { echo "::error::Release $FWVER uploaded assets=$n_up, expected 10"; exit 1; }
+
+        if [ "$UPDATE_OTA" = "1" ]; then
+          full_chk=$(ls dist/releases/*netgear_r8500-squashfs.chk | head -1)
+          rel_file="${full_chk%.chk}.release"
+          [ -f "$rel_file" ] || { echo "::error::missing .release stamp $rel_file"; exit 1; }
+          fname=$(basename "$full_chk")
+          asset_url=$(gh api "repos/${{ github.repository }}/releases/tags/$FWVER" --jq ".assets[] | select(.name == \"$fname\") | .url")
+          python3 tools/gen-ota-manifest.py \
+            --chk "$full_chk" --release-file "$rel_file" --tag "$FWVER" \
+            --out "site/fw-${BRANCH}.json" --asset-url "$asset_url"
+
+          # Regression guard vs live manifest
+          mf="fw-${BRANCH}.json"
+          if curl -fsSL "https://yangziran.github.io/r8500-openwrt/$mf?nocache=$(date +%s)" -o "$mf.live" 2>/dev/null; then
+            if python3 - "site/$mf" "$mf.live" <<'PYGUARD'
+        import json, sys
+        a = json.load(open(sys.argv[1]))["netgear,r8500"][0]
+        b = json.load(open(sys.argv[2]))["netgear,r8500"][0]
+        sys.exit(0 if int(b.get("build_date", 0)) > int(a.get("build_date", 0)) else 1)
+        PYGUARD
+            then
+              echo "::warning::线上 $mf 的 build_date 比本次构建更新，保留线上清单"
+              cp "$mf.live" "site/$mf"
+            fi
+          fi
+          rm -f "$mf.live"
+        fi
+
+        # Preserve other branches' manifests from live Pages (with cache-buster)
+        for mf in fw-25.12.json fw-24.10.json fw-snap-25.12.json fw-snap-24.10.json; do
+          if [ ! -f "site/$mf" ]; then
+            if curl -fsSL "https://yangziran.github.io/r8500-openwrt/$mf?nocache=$(date +%s)" -o "site/$mf.tmp" 2>/dev/null; then
+              mv "site/$mf.tmp" "site/$mf"
+              echo "==> preserved live manifest: $mf"
+            else
+              rm -f "site/$mf.tmp"
+            fi
+          fi
+        done
+
+        if [ "$UPDATE_OTA" = "1" ]; then
+          python3 tools/gen-pages.py --out site \
+            --release "releases:${BRANCH}=${FWVER}=dist/releases" \
+            --release "minimal:${BRANCH}=${FWVER}=dist/minimal" \
+            --manifest "site/fw-${BRANCH}.json"
+          ls -la site
+        else
+          ls -la upload
+        fi
+  b25127:
+    name: Build ${ matrix.channel } (v25.12.7 ubus-hardened)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - branch: '25.12'
+          channel: releases
+          ota: https://yangziran.github.io/r8500-openwrt/fw-25.12.json
+          feeds: locked
+        - branch: '25.12'
+          channel: minimal
+          ota: ''
+          feeds: locked
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 1
+    - name: Reject plaintext blobs in a public repo
+      if: ${{ !github.event.repository.private }}
+      run: |
+        mapfile -t found < <(find "$BLOBS" -type f -name '*.bin' 2>/dev/null || true)
+        if [ ${#found[@]} -gt 0 ]; then
+          echo "::error::Public repo must not contain the proprietary .bin files."
+          printf '  leaked: %s\n' "${found[@]}"
+          exit 1
+        fi
+    - name: Prepare proprietary blobs
+      env:
+        BLOB_PASSPHRASE: ${{ secrets.BLOB_PASSPHRASE }}
+      run: |
+        set -euo pipefail
+        if [ -f "$BLOBS/brcmfmac4366b-pcie.netgear,r8500.bin" ] &&
+           [ -f "$BLOBS/brcmfmac4366c-pcie.netgear,r8500.bin" ]; then
+          echo "::notice::blobs already present"
+          exit 0
+        fi
+        [ -f blobs.tar.gz.gpg ] || { echo "::error::missing blobs.tar.gz.gpg"; exit 1; }
+        [ -n "$BLOB_PASSPHRASE" ] || { echo "::error::BLOB_PASSPHRASE secret missing"; exit 1; }
+        mkdir -p "$BLOBS"
+        printf '%s' "$BLOB_PASSPHRASE" | gpg --batch --yes \
+          --pinentry-mode loopback --passphrase-fd 0 -d blobs.tar.gz.gpg | tar xzf - -C "$BLOBS"
+        test -f "$BLOBS/brcmfmac4366b-pcie.netgear,r8500.bin"
+    - name: Maximize build space
+      id: disk
+      run: |
+        set -euo pipefail
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /usr/lib/jvm \
+                    /usr/local/share/powershell /usr/share/swift /opt/ghc \
+                    /usr/lib/google-cloud-sdk /usr/local/.ghcup || true
+        sudo find /opt -mindepth 1 -maxdepth 1 ! -name '*runner*' \
+             -exec rm -rf {} + || true
+        sudo swapoff -a || true
+        sudo rm -f /swapfile
+        if [ -d /mnt ]; then
+          sudo dd if=/dev/zero of=/mnt/swapfile bs=1G count=4 status=none || true
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile >/dev/null && sudo swapon /mnt/swapfile || true
+        fi
+        BUILD_ROOT="${{ github.workspace }}/_build"
+        root_dev=$(df / | awk 'NR==2 {print $1}')
+        mnt_dev=$(df /mnt 2>/dev/null | awk 'NR==2 {print $1}')
+        if [ -n "$mnt_dev" ] && [ "$root_dev" != "$mnt_dev" ]; then
+          mnt_free=$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')
+          root_free=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          mnt_size=$(( ${mnt_free:-0} - 6 )); root_size=$(( ${root_free:-0} - 3 ))
+          if [ "$mnt_size" -gt 2 ] && [ "$root_size" -gt 2 ]; then
+            if ( set -e
+                 sudo truncate -s "${mnt_size}G" /mnt/mnt.img
+                 sudo truncate -s "${root_size}G" /root.img
+                 sudo losetup /dev/loop6 /mnt/mnt.img
+                 sudo losetup /dev/loop7 /root.img
+                 sudo pvcreate /dev/loop6 /dev/loop7
+                 sudo vgcreate buildvg /dev/loop6 /dev/loop7
+                 sudo lvcreate -n build -l 100%FREE buildvg
+                 sudo mkfs.xfs -f -q /dev/mapper/buildvg-build
+                 sudo mkdir -p /builder
+                 sudo mount /dev/mapper/buildvg-build /builder
+                 sudo chown -R "$(id -un)" /builder ); then
+              BUILD_ROOT=/builder
+            else
+              echo "::warning::LVM setup failed, falling back to $BUILD_ROOT"
+            fi
+          fi
+        fi
+        mkdir -p "$BUILD_ROOT"
+        echo "root=$BUILD_ROOT" >> "$GITHUB_OUTPUT"
+        echo "BUILD_ROOT=$BUILD_ROOT" >> "$GITHUB_ENV"
+        echo "SRC=$BUILD_ROOT/openwrt" >> "$GITHUB_ENV"
+        echo "CCACHE_DIR=$BUILD_ROOT/.ccache" >> "$GITHUB_ENV"
+        df -h
+    - name: Install build dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y $BUILD_DEPS
+    - name: Cache bucket
+      id: cachekey
+      run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+    - name: Restore download / ccache
+      uses: actions/cache@v4
+      with:
+        path: |
+          ${{ steps.disk.outputs.root }}/openwrt/dl
+          ${{ steps.disk.outputs.root }}/.ccache
+        key: ubus-h-${{ matrix.branch }}-${{ matrix.channel }}-${{ steps.cachekey.outputs.week }}-${{ hashFiles('build.sh', 'r8500.seed', 'r8500.packages', 'feeds.lock', 'package/r8500-firmware/Makefile', 'package/r8500-defaults/Makefile', 'package/r8500-defaults/files/**', 'patches/**') }}
+        restore-keys: |
+          ubus-h-${{ matrix.branch }}-${{ matrix.channel }}-
+          r8500-${{ matrix.branch }}-${{ matrix.channel }}-
+          r8500-${{ matrix.branch }}-
+    - name: Build stamp
+      id: stamp
+      run: echo "date=$(date +%s)" >> "$GITHUB_OUTPUT"
+    - name: Compile (universal)
+      env:
+        BRANCH: ${{ matrix.branch }}
+        CHANNEL: ${{ matrix.channel }}
+        ALLOW_FLASH: '1'
+        FEEDS: ${{ matrix.feeds }}
+        OTA_URL: ${{ matrix.ota }}
+        BUILD_DATE: ${{ steps.stamp.outputs.date }}
+        FWVER: v25.12.7
+        VERSION: v25.12.7
+        PERSONAL: '0'
+      run: |
+        set -euo pipefail
+        git config --global user.name 'actions'
+        git config --global user.email 'action@github.com'
+        cp r8500.seed ci.seed
+        echo 'CONFIG_CCACHE=y' >> ci.seed
+        MODE=flash SEED="$PWD/ci.seed" bash build.sh
+    - name: Privacy guard
+      run: |
+        set -euo pipefail
+        [ ! -d private ] || { echo "::error::private/ must never exist in this repo"; exit 1; }
+        [ ! -e "$SRC/files" ] || { echo "::error::$SRC/files exists - personal overlay leaked"; exit 1; }
+        echo "universal image, no personal overlay"
+    - name: Collect artefacts
+      run: |
+        set -euo pipefail
+        mkdir -p out
+        d="$SRC/bin/targets/bcm53xx/generic"
+        cp "$d"/*netgear_r8500-squashfs.chk out/
+        cp "$d"/*netgear_r8500-squashfs.trx out/
+        cp "$d"/*netgear_r8500.manifest out/
+        cp "$d"/*netgear_r8500-squashfs.release out/
+        cp "$SRC/.config" out/config.buildinfo
+        ls -lh out/
+    - name: Verify image
+      run: tools/verify-image.sh "${{ matrix.channel }}" out/*netgear_r8500-squashfs.chk
+    - uses: actions/upload-artifact@v4
+      with:
+        name: ubus-h-v25.12.7-${{ matrix.channel }}
+        path: out/
+        retention-days: 7
+        if-no-files-found: error
+    needs: r25126
+    if: always()
+  r25127:
+    name: Replace Release v25.12.7 + manifests/Pages
+    needs: b25127
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4
+    - name: Download v25.12.7 releases artefact
+      uses: actions/download-artifact@v4
+      with:
+        name: ubus-h-v25.12.7-releases
+        path: dist/releases
+    - name: Download v25.12.7 minimal artefact
+      uses: actions/download-artifact@v4
+      with:
+        name: ubus-h-v25.12.7-minimal
+        path: dist/minimal
+    - name: Package 10 assets, replace Release v25.12.7 and update OTA/Pages
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        BRANCH: '25.12'
+        OWRT_VER: v25.12.7
+        FWVER: v25.12.7
+        UPDATE_OTA: '1'
+        LATEST_FLAG: --latest
+        GITHUB_SHA: ${{ github.sha }}
+      run: |
+        set -euo pipefail
+        mkdir -p out-assets site
+        GEN_ARGS=""
+
+        # Layout flat asset set with exact same 10 basenames convention as release.yml
+        for ch in releases minimal; do
+          d="dist/$ch"
+          chk=$(ls "$d"/*netgear_r8500-squashfs.chk | head -1)
+          name=$(basename "$chk")
+          ver=$(echo "$name" | sed -E 's/^openwrt-([0-9.]+)-.*/\1/')
+          prefix="${name%-squashfs.chk}"
+          infix=""
+          [ "$ch" = minimal ] && infix="-minimal"
+          out="out-assets/$ch"; mkdir -p "$out"
+          cp "$chk"                 "$out/${prefix}${infix}-squashfs.chk"
+          cp "${chk%.chk}.trx"      "$out/${prefix}${infix}-squashfs.trx"
+          cp "$d/${prefix}.manifest" "$out/${prefix}${infix}.manifest"
+          cp "$d/config.buildinfo"  "$out/config-${ver}-${ch}.buildinfo"
+          ( cd "$out" && sha256sum *.chk *.trx *.manifest > SHA256SUMS )
+          cp "$out/SHA256SUMS" "out-assets/SHA256SUMS-${ver}-${ch}"
+        done
+
+        ASSETS_DIR=out-assets
+        # gh release create accepts files; flat unique basenames: gather all into one upload dir
+        mkdir -p upload
+        for ch in releases minimal; do
+          cp out-assets/$ch/*.chk out-assets/$ch/*.trx out-assets/$ch/*.manifest out-assets/$ch/*.buildinfo upload/
+        done
+        cp out-assets/SHA256SUMS-* upload/
+        cnt=$(ls -1 upload | wc -l)
+        [ "$cnt" -eq 10 ] || { echo "::error::expected 10 assets, got $cnt"; ls -la upload; exit 1; }
+
+        cat > notes.md <<EOF
+        R8500 自构建固件 **OpenWrt ${OWRT_VER}**（通用版，不含任何个人信息），本 Release 已编入 \`nginx-mod-ubus\` \`list\` 安全加固补丁。
+
+        ## 本版加固说明
+        - 项目 Web 栈为 \`luci-nginx\`（\`nginx-mod-ubus\`），不受 uhttpd 补丁（GHSA-788h-w5m4-j5xv）覆盖；本版通过 \`patches/packages/nginx/nginx-mod-ubus/100-ubus-list-hardening.patch\` 直接加固了 \`/ubus\` \`list\` 处理。
+        - 加固内容：参数必须为 NUL 结尾字符串、单次最多 512 个路径并去重、单次响应 blob 软上限 2 MiB、全部嵌套表/字符串写入判错（杜绝 16 MiB 溢出堆破坏或截断结果）、JSON-RPC 批处理累计响应内存上限 2 MiB，并修复了错误响应路径的输出链/线程安全问题。
+        - 为便于区分，\`nginx-mod-ubus\` 包的 \`PKG_RELEASE\` 比同版上游包 +1；镜像已通过 \`verify-image.sh\` 校验二进制模块内含加固标记。
+
+        ## 通道说明
+        EOF
+        printf -- '- OpenWrt 版本：**%s**；本次重发固件版本号/tag：**%s**\n' "$OWRT_VER" "$FWVER" >> notes.md
+        if [ "$UPDATE_OTA" = "1" ]; then
+          echo '- 在线升级（OTA）：本版为对应分支当前 OTA 通道推送版本，已同步更新分支升级清单与 Pages 下载站。' >> notes.md
+        else
+          echo "- 在线升级（OTA）：本版仅更新同名 Release 镜像供手动下载/重刷；本分支在线升级清单 \`fw-${BRANCH}.json\` 保持指向该分支最新点版本（\`v25.12.7\`），不指回 ${OWRT_VER}。" >> notes.md
+        fi
+        cat >> notes.md <<'EOF'
+
+        ## 刷机提示
+        - 仅限 `netgear,r8500`；`.chk` 用于原厂 Web UI / sysupgrade / nmrpflash，`.trx` 为去 58 字节头的同一镜像。
+        - minimal 镜像文件名带 `-minimal` 中缀（约 19–20 MiB，< 32 MiB，可作 nmrpflash 回退镜像），不带 OTA 页。
+        - 正式版镜像 > 32 MiB，**不能用 nmrpflash 刷**；bcm53xx 单 `firmware` 分区无 A/B 回退，刷前请备份配置并确认手上有可用的 < 32 MiB 回退镜像（或本 Release 的 minimal 镜像）。
+        EOF
+
+        gh release delete "$FWVER" --cleanup-tag --yes || true
+        gh release create "$FWVER" upload/* \
+          --target "$GITHUB_SHA" \
+          --title "R8500 OpenWrt ${FWVER}" \
+          --notes-file notes.md $LATEST_FLAG
+
+        # Sanity check new release has 10 uploaded assets
+        n_up=$(gh api "repos/${{ github.repository }}/releases/tags/$FWVER" --jq '[.assets[] | select(.state == "uploaded")] | length')
+        [ "$n_up" = "10" ] || { echo "::error::Release $FWVER uploaded assets=$n_up, expected 10"; exit 1; }
+
+        if [ "$UPDATE_OTA" = "1" ]; then
+          full_chk=$(ls dist/releases/*netgear_r8500-squashfs.chk | head -1)
+          rel_file="${full_chk%.chk}.release"
+          [ -f "$rel_file" ] || { echo "::error::missing .release stamp $rel_file"; exit 1; }
+          fname=$(basename "$full_chk")
+          asset_url=$(gh api "repos/${{ github.repository }}/releases/tags/$FWVER" --jq ".assets[] | select(.name == \"$fname\") | .url")
+          python3 tools/gen-ota-manifest.py \
+            --chk "$full_chk" --release-file "$rel_file" --tag "$FWVER" \
+            --out "site/fw-${BRANCH}.json" --asset-url "$asset_url"
+
+          # Regression guard vs live manifest
+          mf="fw-${BRANCH}.json"
+          if curl -fsSL "https://yangziran.github.io/r8500-openwrt/$mf?nocache=$(date +%s)" -o "$mf.live" 2>/dev/null; then
+            if python3 - "site/$mf" "$mf.live" <<'PYGUARD'
+        import json, sys
+        a = json.load(open(sys.argv[1]))["netgear,r8500"][0]
+        b = json.load(open(sys.argv[2]))["netgear,r8500"][0]
+        sys.exit(0 if int(b.get("build_date", 0)) > int(a.get("build_date", 0)) else 1)
+        PYGUARD
+            then
+              echo "::warning::线上 $mf 的 build_date 比本次构建更新，保留线上清单"
+              cp "$mf.live" "site/$mf"
+            fi
+          fi
+          rm -f "$mf.live"
+        fi
+
+        # Preserve other branches' manifests from live Pages (with cache-buster)
+        for mf in fw-25.12.json fw-24.10.json fw-snap-25.12.json fw-snap-24.10.json; do
+          if [ ! -f "site/$mf" ]; then
+            if curl -fsSL "https://yangziran.github.io/r8500-openwrt/$mf?nocache=$(date +%s)" -o "site/$mf.tmp" 2>/dev/null; then
+              mv "site/$mf.tmp" "site/$mf"
+              echo "==> preserved live manifest: $mf"
+            else
+              rm -f "site/$mf.tmp"
+            fi
+          fi
+        done
+
+        if [ "$UPDATE_OTA" = "1" ]; then
+          python3 tools/gen-pages.py --out site \
+            --release "releases:${BRANCH}=${FWVER}=dist/releases" \
+            --release "minimal:${BRANCH}=${FWVER}=dist/minimal" \
+            --manifest "site/fw-${BRANCH}.json"
+          ls -la site
+        else
+          ls -la upload
+        fi
+    - name: Configure Pages
+      uses: actions/configure-pages@v5
+      with:
+        enabled: true
+    - name: Clean stale github-pages artifacts
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        ids=$(gh api 'repos/${{ github.repository }}/actions/artifacts?per_page=100' \
+              --jq '[.artifacts[] | select(.name=="github-pages" and .expired==false) | .id] | .[]')
+        for id in $ids; do
+          echo "deleting stale github-pages artifact $id"
+          gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id" || true
+        done
+    - name: Upload Pages artifact
+      uses: actions/upload-pages-artifact@v3
+      with:
+        path: site
+    - name: Deploy Pages
+      uses: actions/deploy-pages@v4

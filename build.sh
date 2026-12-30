@@ -824,12 +824,68 @@ if [ "${FRESH:-0}" = 1 ]; then
   make defconfig >/dev/null 2>&1
 fi
 
+# 4d. nginx-mod-ubus "list" hardening: applies to ALL channels (including minimal)
+#     and BOTH universal and personal builds. R8500 uses luci-nginx, so upstream
+#     uhttpd's GHSA-788h-w5m4-j5xv fix never reaches our /ubus handler; meanwhile
+#     nginx-mod-ubus is pinned to 2020-09-06 b2d7260d across 24.10 / 25.12.
+#     nginx/Makefile's PKG_MOD_PATCHED auto-applies patches/nginx-mod-ubus/*.patch
+#     into $(PKG_BUILD_DIR)/nginx-mod-ubus/ during Build/Prepare.
+NGX_PKG_DIR="$SRC/feeds/packages/net/nginx"
+NGX_PATCH_SRC="$ROOT/patches/packages/nginx/nginx-mod-ubus"
+NGX_PATCH_DST="$NGX_PKG_DIR/patches/nginx-mod-ubus"
+if [ ! -d "$NGX_PATCH_SRC" ] || ! ls "$NGX_PATCH_SRC"/*.patch >/dev/null 2>&1; then
+  echo "!! missing nginx-mod-ubus hardening patch under $NGX_PATCH_SRC" >&2
+  exit 1
+fi
+grep -q 'PKG_MOD_PATCHED' "$NGX_PKG_DIR/Makefile" || {
+  echo "!! nginx/Makefile lacks PKG_MOD_PATCHED support; cannot patch nginx-mod-ubus" >&2
+  exit 1
+}
+# Remove stale untracked patches in this subdir BEFORE mkdir (git clean removes empty untracked dirs too)
+git -C "$SRC/feeds/packages" clean -fdq -- net/nginx/patches/nginx-mod-ubus >/dev/null 2>&1 || true
+mkdir -p "$NGX_PATCH_DST"
+for oldpf in "$NGX_PATCH_DST"/*; do
+  [ -e "$oldpf" ] || continue
+  [ -f "$NGX_PATCH_SRC/$(basename "$oldpf")" ] || rm -f "$oldpf"
+done
+for pf in "$NGX_PATCH_SRC"/*.patch; do
+  cp -f "$pf" "$NGX_PATCH_DST/$(basename "$pf")"
+done
+
+# Bump nginx PKG_RELEASE by exactly +1 over the pristine git Makefile value (idempotent:
+# always start from pristine git HEAD), and compute patch+Makefile stamp hash.
+# Keep the comment on its own line (trailing text after value becomes part of PKG_RELEASE).
+NGX_MK="$NGX_PKG_DIR/Makefile"
+git -C "$SRC/feeds/packages" show HEAD:net/nginx/Makefile > "$NGX_MK"
+NGX_PKG_VER=$(sed -n 's/^PKG_VERSION:=\([^[:space:]#]*\)$/\1/p' "$NGX_MK" | head -1)
+ORIG_REL=$(sed -n 's/^PKG_RELEASE:=\([0-9][0-9]*\)$/\1/p' "$NGX_MK" | head -1)
+case "$ORIG_REL" in ''|*[!0-9]*) echo "!! cannot parse nginx PKG_RELEASE" >&2; exit 1 ;; esac
+NGX_NEW_REL=$((ORIG_REL + 1))
+awk -v r="$NGX_NEW_REL" 'BEGIN{done=0} /^PKG_RELEASE:=[0-9]+$/ && !done {print "PKG_RELEASE:=" r; print "# r8500-ubus-hardening release bump"; done=1; next} {print}' "$NGX_MK" > "$NGX_MK.tmp" && mv "$NGX_MK.tmp" "$NGX_MK"
+NGX_WANT_SHA=$( { cat "$NGX_MK"; cat "$NGX_PATCH_SRC"/*.patch; } | sha256sum | awk '{print $1}' )
+NGX_EXPECT_NGXUBUS_VER="${NGX_PKG_VER}-r${NGX_NEW_REL}"
+export NGX_EXPECT_NGXUBUS_VER NGX_WANT_SHA
+
+mkdir -p "$SRC/logs"
+NGX_STAMP="$SRC/logs/.r8500-nginx-ubus-patch.sha"
+NGX_GOT_SHA=$(cat "$NGX_STAMP" 2>/dev/null || true)
+if [ "$NGX_WANT_SHA" != "$NGX_GOT_SHA" ]; then
+  MENU_CLEAN="$MENU_CLEAN package/feeds/packages/nginx/clean"
+fi
+# Self-heal: also clean if unpacked build source exists without our patch
+for uh in "$SRC"/build_dir/target-*/nginx-ssl/nginx-*/nginx-mod-ubus/src/ubus_utility.h; do
+  [ -f "$uh" ] || continue
+  grep -q 'UBUS_MAX_LIST_BLOB_SIZE' "$uh" || MENU_CLEAN="$MENU_CLEAN package/feeds/packages/nginx/clean"
+done
+echo "==> nginx: 应用 nginx-mod-ubus list 加固补丁（包版本目标 nginx-mod-ubus ${NGX_EXPECT_NGXUBUS_VER}）"
+
 # A sed-patched package is not necessarily re-prepared by make (seen once:
 # patched sources, stale controller inside the image), so force every package
 # touched in 4b to be rebuilt.
 if [ -n "$MENU_CLEAN" ]; then
   make $MENU_CLEAN >/dev/null 2>&1 || true
 fi
+echo "$NGX_WANT_SHA" > "$NGX_STAMP"
 
 if ! grep -q '^CONFIG_TARGET_bcm53xx_generic_DEVICE_netgear_r8500=y' .config; then
   echo "!! R8500 profile dropped by defconfig - check the DEFAULT := n edit" >&2
@@ -940,6 +996,21 @@ for want in luci-i18n-base-zh-cn r8500-defaults r8500-firmware dnsmasq-full \
             ethtool drill iperf3 block-mount kmod-fs-ext4 kmod-usb-storage kmod-usb-storage-uas; do
   grep -q "^$want - " "$mf" || missing="$missing $want"
 done
+
+# nginx-mod-ubus hardening proof: expected bumped package version in manifest AND
+# hardening marker string inside the actual rootfs module binary.
+grep -q "^nginx-mod-ubus - ${NGX_EXPECT_NGXUBUS_VER}$" "$mf" || {
+  echo "!! manifest 中 nginx-mod-ubus 不是加固构建版本（期望 ${NGX_EXPECT_NGXUBUS_VER}）:" >&2
+  grep '^nginx-mod-ubus - ' "$mf" >&2 || true
+  exit 1
+}
+ngx_root_sos=$(ls "$SRC"/build_dir/target-*/root*/usr/lib/nginx/modules/ngx_http_ubus_module.so 2>/dev/null || true)
+[ -n "$ngx_root_sos" ] || { echo "!! rootfs 中找不到 ngx_http_ubus_module.so，无法验证加固补丁" >&2; exit 1; }
+for so in $ngx_root_sos; do
+  grep -aq 'r8500-ubus-hardening' "$so" || {
+    echo "!! rootfs 的 ngx_http_ubus_module.so 缺少 r8500-ubus-hardening 标记: $so" >&2; exit 1; }
+done
+echo "==> nginx-mod-ubus 加固补丁已确认打进镜像（nginx-mod-ubus ${NGX_EXPECT_NGXUBUS_VER}，.so 标记校验通过）"
 if [ "$CHANNEL" = minimal ]; then
   # minimal 通道：任何第三方 feed 的包都不该出现
   for pkg in luci-app-passwall luci-app-mosdns mosdns luci-theme-argon luci-app-argon-config \

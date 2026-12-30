@@ -79,6 +79,13 @@ with tempfile.TemporaryDirectory(prefix="r8500-verify-") as td:
     notes.append(f"  info  包数据库：{'apk' if apk_db.is_file() else 'opkg'}，共 {len(pkgs)} 个包")
     check(len(pkgs) > 150, "包数据库可解析")
 
+    # nginx-mod-ubus r8500 list hardening must be compiled into the module binary
+    # (uhttpd's GHSA-788h-w5m4-j5xv fix does not apply to our luci-nginx stack).
+    ngx_mod = out / "usr/lib/nginx/modules/ngx_http_ubus_module.so"
+    if "luci-nginx" in pkgs or "nginx-mod-ubus" in pkgs:
+        check(ngx_mod.is_file() and b"r8500-ubus-hardening" in ngx_mod.read_bytes(),
+              "nginx-mod-ubus 模块含 r8500-ubus-hardening 加固标记")
+
     curated = [l.strip() for l in (root / "r8500.packages").read_text().splitlines()
                if l.strip() and not l.startswith("#")]
     third_party_daemons = ["mosdns", "vlmcsd", "zerotier", "appfilter", "kmod-oaf",

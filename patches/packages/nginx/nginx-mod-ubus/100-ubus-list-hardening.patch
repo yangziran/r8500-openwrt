@@ -1,0 +1,465 @@
+Description: Harden nginx-mod-ubus /ubus 'list' handling against pre-auth OOB read,
+ heap corruption/DoS and batch response amplification (mirrors uhttpd GHSA-788h-w5m4-j5xv fix limits).
+Upstream: https://github.com/Ansuel/nginx-ubus-module @ b2d7260d (2020-09-06).
+ - list params: array entries must be NUL-terminated BLOBMSG_TYPE_STRING and <= 512 entries (-32602 otherwise)
+ - deduplicate requested paths; cap single response blob at 2 MiB and check blob open/add APIs for failure
+ - on encode failure/overflow return JSON-RPC Internal error instead of partial data or touching NULL cookies
+ - bound cumulative JSON-RPC batch result memory to 2 MiB; format batch errors on main thread
+ - make ubus_gen_error side-effect-free on out_chain and never touch freed ctx after free_ubus_ctx_t
+---
+--- a/nginx-mod-ubus/src/ubus_utility.h
++++ b/nginx-mod-ubus/src/ubus_utility.h
+@@ -25,6 +25,16 @@
+ #include <json-c/json.h>
+ 
+ #define UBUS_MAX_POST_SIZE 65536
++
++/* r8500 hardening: keep "list" blob encoding well below libubox's 24-bit length
++ * limit (BLOB_ATTR_LEN_MASK, 16 MiB) and bound work per request. Mirrors the
++ * limits of upstream uhttpd's fix for GHSA-788h-w5m4-j5xv. */
++#ifndef UBUS_MAX_LIST_BLOB_SIZE
++#define UBUS_MAX_LIST_BLOB_SIZE ((size_t)(2 * 1024 * 1024))
++#endif
++#ifndef UBUS_MAX_LIST_PATHS
++#define UBUS_MAX_LIST_PATHS 512
++#endif
+ #define UBUS_DEFAULT_SID "00000000000000000000000000000000"
+ 
+ struct dispatch_ubus {
+@@ -47,6 +57,7 @@
+   ngx_chain_t *out_chain_start;
+   struct ubus_context *ubus_ctx;
+   char **array_res;
++  int *array_err;
+   sem_t *sem;
+ } request_ctx_t;
+ 
+@@ -95,6 +106,7 @@
+ 
+ struct list_data {
+   bool verbose;
++  bool failed;
+   struct blob_buf *buf;
+ };
+ 
+--- a/nginx-mod-ubus/src/ubus_utility.c
++++ b/nginx-mod-ubus/src/ubus_utility.c
+@@ -40,8 +40,11 @@
+   if (!d->params)
+     return false;
+ 
+-  blobmsg_parse_array(data_policy, ARRAY_SIZE(data_policy), tb2,
+-                      blobmsg_data(d->params), blobmsg_data_len(d->params));
++  /* On parse failure return false without freeing d->params here: the caller
++   * (ubus_post_object) owns and frees data.params on its out path. */
++  if (blobmsg_parse_array(data_policy, ARRAY_SIZE(data_policy), tb2,
++                          blobmsg_data(d->params), blobmsg_data_len(d->params)) < 0)
++    return false;
+ 
+   if (tb2[0])
+     d->sid = blobmsg_data(tb2[0]);
+@@ -105,8 +108,18 @@
+   int rem, rem2;
+   void *t, *o;
+ 
++  /* Never push the blob buffer toward libubox's 16 MiB BLOB_ATTR_LEN_MASK
++   * ceiling: once blob_new() fails, nesting offsets/cookies cannot be relied
++   * on and closing a NULL cookie corrupts heap outside the buffer. Drop
++   * further lookups once our bounded budget is exceeded. */
++  if (data->failed || blob_pad_len(data->buf->head) > UBUS_MAX_LIST_BLOB_SIZE) {
++    data->failed = true;
++    return;
++  }
++
+   if (!data->verbose) {
+-    blobmsg_add_string(data->buf, NULL, obj->path);
++    if (blobmsg_add_string(data->buf, NULL, obj->path) < 0)
++      data->failed = true;
+     return;
+   }
+ 
+@@ -114,36 +127,48 @@
+     return;
+ 
+   o = blobmsg_open_table(data->buf, obj->path);
++  if (!o) {
++    data->failed = true;
++    return;
++  }
++
+   blob_for_each_attr(sig, obj->signature, rem) {
++    const char *tname = NULL;
++
+     t = blobmsg_open_table(data->buf, blobmsg_name(sig));
++    if (!t) {
++      data->failed = true;
++      break;
++    }
++
+     rem2 = blobmsg_data_len(sig);
+     __blob_for_each_attr(attr, blobmsg_data(sig), rem2) {
+       if (blob_id(attr) != BLOBMSG_TYPE_INT32)
+         continue;
+ 
+       switch (blobmsg_get_u32(attr)) {
+-      case BLOBMSG_TYPE_INT8:
+-        blobmsg_add_string(data->buf, blobmsg_name(attr), "boolean");
+-        break;
+-      case BLOBMSG_TYPE_INT32:
+-        blobmsg_add_string(data->buf, blobmsg_name(attr), "number");
+-        break;
+-      case BLOBMSG_TYPE_STRING:
+-        blobmsg_add_string(data->buf, blobmsg_name(attr), "string");
+-        break;
+-      case BLOBMSG_TYPE_ARRAY:
+-        blobmsg_add_string(data->buf, blobmsg_name(attr), "array");
+-        break;
+-      case BLOBMSG_TYPE_TABLE:
+-        blobmsg_add_string(data->buf, blobmsg_name(attr), "object");
+-        break;
+-      default:
+-        blobmsg_add_string(data->buf, blobmsg_name(attr), "unknown");
++      case BLOBMSG_TYPE_INT8:   tname = "boolean"; break;
++      case BLOBMSG_TYPE_INT32:  tname = "number"; break;
++      case BLOBMSG_TYPE_STRING: tname = "string"; break;
++      case BLOBMSG_TYPE_ARRAY:  tname = "array"; break;
++      case BLOBMSG_TYPE_TABLE:  tname = "object"; break;
++      default:                  tname = "unknown"; break;
++      }
++      if (blobmsg_add_string(data->buf, blobmsg_name(attr), tname) < 0) {
++        data->failed = true;
+         break;
+       }
+     }
++
++    /* t was opened (non-NULL); closing pops buf->head back to o safely even if
++     * an inner add failed, because failed adds never advance buf->head. */
+     blobmsg_close_table(data->buf, t);
++    if (data->failed)
++      break;
+   }
++
++  /* o was opened (non-NULL); if inner loop broke early on failure, buf->head
++   * was restored to o by the inner close above, so closing o is still balanced. */
+   blobmsg_close_table(data->buf, o);
+ }
+ 
+--- a/nginx-mod-ubus/src/ngx_http_ubus_module.c
++++ b/nginx-mod-ubus/src/ngx_http_ubus_module.c
+@@ -222,23 +222,29 @@
+   struct dispatch_ubus *du =
+       ngx_pcalloc(request->r->pool, sizeof(struct dispatch_ubus));
+ 
+-  blob_buf_init(buf, 0);
++  if (blob_buf_init(buf, 0) != 0) {
++    return strdup("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"Internal error\"}}");
++  }
+ 
+   ubus_init_response(buf, du);
+ 
+   c = blobmsg_open_table(buf, "error");
+-  blobmsg_add_u32(buf, "code", json_errors[type].code);
+-  blobmsg_add_string(buf, "message", json_errors[type].msg);
+-  blobmsg_close_table(buf, c);
+-
+-  free_output_chain(request->r, request->out_chain_start);
+-
++  if (c) {
++    blobmsg_add_u32(buf, "code", json_errors[type].code);
++    blobmsg_add_string(buf, "message", json_errors[type].msg);
++    blobmsg_close_table(buf, c);
++  }
++
++  /* Pure error-string builder: never touch/free request->out_chain here (batch
++   * assembly and concurrent-safe callers rely on prior output staying intact). */
+   str = blobmsg_format_json(buf->head, true);
+ 
+   ngx_pfree(request->r->pool, du);
+   free(buf->buf);
+   ngx_pfree(request->r->pool, buf);
+ 
++  if (!str)
++    return strdup("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"Internal error\"}}");
+   return str;
+ }
+ 
+@@ -251,13 +257,17 @@
+                 "Request generated error: %s", json_errors[type].msg);
+ 
+   request->res_len = 0;
++  request->out_chain = NULL;
++  request->out_chain_start = NULL;
+ 
+   if (request->ubus_ctx)
+     ubus_close_fds(request->ubus_ctx);
+ 
+   str = ubus_gen_error(request, type);
+-  append_to_output_chain(request, str);
+-  free(str);
++  if (str) {
++    append_to_output_chain(request, str);
++    free(str);
++  }
+ 
+   ngx_http_ubus_send_header(request->r, cglcf, NGX_HTTP_OK, request->res_len);
+   ngx_http_ubus_send_body(request);
+@@ -266,7 +276,12 @@
+ static ngx_int_t append_to_output_chain(request_ctx_t *request,
+                                         const char *str) {
+   ngx_buf_t *b;
+-  ngx_int_t len = strlen(str);
++  ngx_int_t len;
++
++  if (!str)
++    return NGX_ERROR;
++
++  len = strlen(str);
+ 
+   char *data = ngx_pcalloc(request->r->pool, len);
+   ngx_memcpy(data, str, len);
+@@ -427,20 +442,59 @@
+   return rc;
+ }
+ 
++static bool ubus_valid_list_params(struct blob_attr *params) {
++  struct blob_attr *cur;
++  int rem, count = 0;
++
++  /* non-array params are treated as "list all", preserving LuCI compatibility */
++  if (!params || blob_id(params) != BLOBMSG_TYPE_ARRAY)
++    return true;
++
++  /* Every entry is passed to ubus_lookup() as a NUL-terminated C string, so
++   * reject non-string or unterminated entries (pre-auth OOB strlen read), and
++   * cap how many lookups a single request can trigger. */
++  blobmsg_for_each_attr(cur, params, rem) {
++    if (blob_id(cur) != BLOBMSG_TYPE_STRING || !blobmsg_check_attr(cur, false))
++      return false;
++
++    if (++count > UBUS_MAX_LIST_PATHS)
++      return false;
++  }
++
++  return true;
++}
++
++static bool ubus_list_path_seen(const char **seen, int nseen, const char *path) {
++  int i;
++  for (i = 0; i < nseen; i++)
++    if (!strcmp(seen[i], path))
++      return true;
++  return false;
++}
++
+ static enum rpc_status ubus_send_list(request_ctx_t *request, ubus_ctx_t *ctx,
+                                       struct blob_attr *params) {
+ 
+-  void *r;
++  void *r = NULL;
+   int rem;
+-  char *str;
++  char *str = NULL;
+   struct list_data data = {0};
+-  struct blob_attr *cur, *dup;
++  const char *seen[UBUS_MAX_LIST_PATHS];
++  int nseen = 0;
++  struct blob_attr *cur, *dup = NULL;
+   struct dispatch_ubus *du = ctx->ubus;
++
++  if (!ubus_valid_list_params(params)) {
++    ngx_log_error(NGX_LOG_DEBUG_HTTP, request->r->connection->log, 0,
++                  "r8500-ubus-hardening: rejected invalid list params");
++    return ERROR_PARAMS;
++  }
+ 
+   du->buf = ngx_pcalloc(request->r->pool, sizeof(struct blob_buf));
+   data.buf = du->buf;
+ 
+-  blob_buf_init(data.buf, 0);
++  if (blob_buf_init(data.buf, 0) != 0)
++    return ERROR_INTERNAL;
+ 
+   ubus_init_response(ctx->buf, du);
+ 
+@@ -449,32 +503,66 @@
+ 
+   if (!params || blob_id(params) != BLOBMSG_TYPE_ARRAY) {
+     r = blobmsg_open_array(data.buf, "result");
+-    ubus_lookup(request->ubus_ctx, NULL, ubus_list_cb, &data);
+-    blobmsg_close_array(data.buf, r);
++    if (!r) {
++      data.failed = true;
++    } else {
++      ubus_lookup(request->ubus_ctx, NULL, ubus_list_cb, &data);
++      blobmsg_close_array(data.buf, r);
++    }
+   } else {
+     r = blobmsg_open_table(data.buf, "result");
+-    dup = blob_memdup(params);
+-    if (dup) {
+-      rem = blobmsg_data_len(dup);
+-      data.verbose = true;
+-
+-      __blob_for_each_attr(cur, blobmsg_data(dup), rem) ubus_lookup(
+-          request->ubus_ctx, blobmsg_data(cur), ubus_list_cb, &data);
+-
+-      free(dup);
+-    }
+-    blobmsg_close_table(data.buf, r);
++    if (!r) {
++      data.failed = true;
++    } else {
++      dup = blob_memdup(params);
++      if (!dup) {
++        data.failed = true;
++      } else {
++        rem = blobmsg_data_len(dup);
++        data.verbose = true;
++
++        __blob_for_each_attr(cur, blobmsg_data(dup), rem) {
++          const char *path = blobmsg_data(cur);
++
++          /* duplicate paths resolve to the same objects; look up once so
++           * repeated "*" or object names cannot multiply the response */
++          if (ubus_list_path_seen(seen, nseen, path))
++            continue;
++
++          if (nseen < UBUS_MAX_LIST_PATHS)
++            seen[nseen++] = path;
++
++          ubus_lookup(request->ubus_ctx, path, ubus_list_cb, &data);
++          if (data.failed)
++            break;
++        }
++
++        free(dup);
++      }
++      blobmsg_close_table(data.buf, r);
++    }
+   }
+ 
+   if (ctx->array)
+     sem_post(request->sem);
+ 
+-  blobmsg_add_blob(ctx->buf, blob_data(data.buf->head));
+-
+-  str = blobmsg_format_json(ctx->buf->head, true);
++  if (data.failed) {
++    free(du->buf->buf);
++    ngx_pfree(request->r->pool, du->buf);
++    ngx_log_error(NGX_LOG_DEBUG_HTTP, request->r->connection->log, 0,
++                  "r8500-ubus-hardening: list response budget exceeded");
++    return ERROR_INTERNAL;
++  }
++
++  /* Copy result into ctx->buf BEFORE releasing du->buf (which owns data.buf). */
++  if (blobmsg_add_blob(ctx->buf, blob_data(data.buf->head)) >= 0)
++    str = blobmsg_format_json(ctx->buf->head, true);
+ 
+   free(du->buf->buf);
+   ngx_pfree(request->r->pool, du->buf);
++
++  if (!str)
++    return ERROR_INTERNAL;
+ 
+   if (ctx->array) {
+     ctx->request->array_res[ctx->index] = str;
+@@ -567,17 +655,26 @@
+   ngx_log_debug0(NGX_LOG_DEBUG_HTTP, request->r->connection->log, 0,
+                  "Json object processed correctly");
+ 
+-  free_ubus_ctx_t(ctx, request->r);
+-
+-  if (array) {
+-    if (rc != REQUEST_OK) {
+-      ctx->request->array_res[ctx->index] = ubus_gen_error(ctx->request, rc);
+-    }
+-
+-    pthread_exit(NULL);
+-  }
+-
+-  return rc;
++  {
++    request_ctx_t *req = ctx->request;
++    int idx = ctx->index;
++    enum rpc_status saved_rc = rc;
++
++    free_ubus_ctx_t(ctx, request->r);
++
++    if (array) {
++      /* Record only the status code in the worker thread; the main thread
++       * formats error JSON single-threaded after pthread_join (nginx pool
++       * allocator and out_chain are not thread-safe). Also never touch ctx
++       * after free_ubus_ctx_t() released it. */
++      if (saved_rc != REQUEST_OK)
++        req->array_err[idx] = (int)saved_rc;
++
++      pthread_exit(NULL);
++    }
++
++    return saved_rc;
++  }
+ }
+ 
+ static ngx_int_t ubus_process_array(request_ctx_t *request,
+@@ -589,6 +686,7 @@
+   int len = json_object_array_length(obj);
+   sem_t *sem = ngx_pcalloc(request->r->pool, sizeof(sem_t));
+   int obj_done = 0, concurrent, concurrent_thread, threads_spawned;
++  size_t queued_bytes = 0;
+ 
+   cglcf = ngx_http_get_module_loc_conf(request->r, ngx_http_ubus_module);
+   ngx_log_debug0(NGX_LOG_DEBUG_HTTP, request->r->connection->log, 0,
+@@ -603,6 +701,7 @@
+   threads =
+       ngx_pcalloc(request->r->pool, concurrent_thread * sizeof(pthread_t));
+   request->array_res = ngx_pcalloc(request->r->pool, len * sizeof(char *));
++  request->array_err = ngx_pcalloc(request->r->pool, len * sizeof(int));
+ 
+   while (obj_done < len) {
+     threads_spawned = 0;
+@@ -637,9 +736,36 @@
+ 
+       pthread_join(threads[concurrent], NULL);
+     }
++
++    /* Bound accumulated batch response data as each group of workers finishes
++     * (mirrors uhttpd's pending-write cap against batch memory amplification).
++     * Oversized entries are replaced by a tiny error object right away. */
++    for (concurrent = obj_done - threads_spawned; concurrent < obj_done;
++         concurrent++) {
++      if (request->array_res[concurrent]) {
++        size_t sl = strlen(request->array_res[concurrent]);
++        if (queued_bytes + sl > UBUS_MAX_LIST_BLOB_SIZE) {
++          free(request->array_res[concurrent]);
++          request->array_res[concurrent] = NULL;
++          request->array_err[concurrent] = (int)ERROR_INTERNAL;
++        } else {
++          queued_bytes += sl;
++        }
++      }
++    }
+   }
+ 
+   ngx_pfree(request->r->pool, threads);
++
++  /* Materialize pending error JSON on the main thread (never touches out_chain) */
++  for (concurrent = 0; concurrent < len; concurrent++) {
++    if (!request->array_res[concurrent]) {
++      enum rpc_status e = request->array_err[concurrent]
++                              ? (enum rpc_status)request->array_err[concurrent]
++                              : ERROR_INTERNAL;
++      request->array_res[concurrent] = ubus_gen_error(request, e);
++    }
++  }
+ 
+   append_to_output_chain(request, "[");
+ 
+@@ -657,6 +783,7 @@
+   append_to_output_chain(request, "]");
+ 
+   ngx_pfree(request->r->pool, request->array_res);
++  ngx_pfree(request->r->pool, request->array_err);
+ 
+   sem_destroy(sem);
+   ngx_pfree(request->r->pool, sem);

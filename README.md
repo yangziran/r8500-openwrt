@@ -41,7 +41,7 @@ USB 供电、在线升级端到端（含保留配置刷写）全部通过。**US
 | 无线 | 三频默认开启（`R8500` / `R8500-5G-1` / `R8500-5G-2`，开放网络）；**密码故意不预置**，联网后在 LuCI 设置；root 密码首次登录时强制设置 |
 | DNS | MosDNS 分流 + 去广告（geosite 广告库，离线可用）；国内上游腾讯 DoH `doh.pub` + 阿里 DoH `dns.alidns.com`，明文回退 `119.29.29.29` / `223.5.5.5` / `180.76.76.76`；国外明文 `8.8.8.8` / `8.8.4.4` / `1.0.0.1` |
 | IPv6 | 自适应：上游委派前缀→服务器模式分 /64；光猫路由模式→中继（NDP 代理）；上游不通→仅 ULA，不产生"有地址却不通"的黑洞 |
-| Web | nginx（`luci-nginx`）替代 uhttpd；经反向代理 / 隧道访问 LuCI 时 HTTP 跳转修复；自签 HTTPS 证书有效期至 9999 年，一次生成不再续期 |
+| Web | nginx（`luci-nginx`）替代 uhttpd；`/ubus`（`nginx-mod-ubus`）内置 `list` 自研安全加固补丁（去重/512 路径上限/2 MiB 响应与批处理预算/严格类型与判空检查，对应 `nginx` 包 release 比上游 +1）；经反向代理 / 隧道访问 LuCI 时 HTTP 跳转修复；自签 HTTPS 证书有效期至 9999 年，一次生成不再续期 |
 | 软件 | 软件源走清华 TUNA 镜像；时区 `Asia/Shanghai`，NTP 用国内源 |
 | 服务 | 开机自启白名单：基础系统 + **MosDNS** + **带宽监视**；其余扩展（DDNS、KMS、PassWall、ZeroTier、UPnP、AirConnect、WoL、EQoS、定时重启、网络共享、USB 打印机、DAWN 双频引导等）**已安装、不自启、不运行**，在「系统 → 启动项」打开即用 |
 | USB 存储 | `block-mount` + ext4 / exFAT / NTFS3 / BTRFS / VFAT 内核模块齐全；端口供电自 v4 起由固件内置 `r8500-usb-power` 提供，U 盘即插即用；磁盘管理 / 网络共享页面内置 |
