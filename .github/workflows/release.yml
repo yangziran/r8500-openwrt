@@ -349,12 +349,12 @@ jobs:
             cp "$chk"                 "$out/${prefix}${infix}-squashfs.chk"
             cp "${chk%.chk}.trx"      "$out/${prefix}${infix}-squashfs.trx"
             # 注意：OpenWrt 产物里 .manifest 文件名不带 -squashfs（.chk/.trx/
-            # .release 才带），v1.0.0 首轮就因 cp: cannot stat 挂在 Release job
+            # .release 才带），早期合并版首轮就因 cp: cannot stat 挂在 Release job
             cp "$d/${prefix}.manifest" "$out/${prefix}${infix}.manifest"
             cp "$d/config.buildinfo"  "$out/config-${ver}-${channel}.buildinfo"
             ( cd "$out" && sha256sum *.chk *.trx *.manifest > SHA256SUMS )
             # Release 资产名是 basename、全局唯一：四份 SHA256SUMS 直接上传会
-            # 撞名（HTTP 422 ReleaseAsset.name already exists，v1.0.0 第二轮踩过）。
+            # 撞名（HTTP 422 ReleaseAsset.name already exists，早期合并版第二轮踩过）。
             # 上传副本带 <ver>-<channel> 后缀；目录内仍保留原名供本地校验
             cp "$out/SHA256SUMS" "assets/SHA256SUMS-${ver}-${channel}"
             rel_file="$d/${prefix}-squashfs.release"

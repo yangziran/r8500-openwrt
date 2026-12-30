@@ -7,7 +7,7 @@
 版本与发布体系也完全独立：
 
 - 对上游只需两处改动：让 R8500 profile 可选 + 注入板级无线 blob；
-- push 自动校验配置（`CHECK_ONLY`）；推版本 tag（或手动触发）完成编译并发布 Release 与在线升级清单。
+- push 自动校验配置（`CHECK_ONLY`）；推 OpenWrt 版本 tag（如 `v25.12.7`，或手动触发）完成编译并发布 Release 与在线升级清单。
 
 > ⚠️ **这是社区自维护固件，不是 NETGEAR 或 OpenWrt 官方产物。** 刷机有变砖风险，
 > 无串口条件下唯一的后路是 nmrpflash 救砖——刷之前请务必先读「刷机」一节。
@@ -58,9 +58,10 @@ PassWall 不带任何节点；ZeroTier 不带 Network ID——都需自行配置
 
 ## 下载与升级
 
-- **GitHub Releases**：**一个版本一个合并 Release**——24.10 / 25.12 两分支 ×
-  releases / minimal 通道的全部资产集中在一个 Release 里，每个变体提供
-  `.chk` / `.trx` 与 `SHA256SUMS`（minimal 变体文件名带 `-minimal` 中缀）
+- **GitHub Releases**：**每个 OpenWrt 版本一个独立 Release**（tag 与 OpenWrt 版本号一致，
+  例如 `v25.12.7`），该分支的 releases / minimal 通道资产放在同一 tag 下，每个变体提供
+  `.chk` / `.trx` 与 `SHA256SUMS`（minimal 变体文件名带 `-minimal` 中缀）；
+  不把不同 OpenWrt 分支（如 24.10 与 25.12）混进同一个合并 Release
   - `releases` — 完整版：OpenWrt 最新 release tag + 全部第三方软件，带在线升级（推荐）
   - `minimal` — 最小版：同一 tag，无第三方插件（官方源的 ddns / frpc / upnp / ksmbd /
     ttyd 等仍在），无在线升级；约 19 MiB，**小于 32 MiB，nmrpflash 可直接刷**

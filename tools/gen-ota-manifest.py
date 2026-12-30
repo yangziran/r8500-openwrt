@@ -23,7 +23,7 @@
 
 用法：
   python3 tools/gen-ota-manifest.py --chk <镜像.chk> --release-file <同名.release> \
-      --tag v25.12.6-r25 --out fw-25.12.json [--asset-url URL] [--mirror URL]...
+      --tag v25.12.7 --out fw-25.12.json [--asset-url URL] [--mirror URL]...
 """
 import argparse
 import hashlib
@@ -59,7 +59,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--chk", required=True, help="镜像 .chk 路径")
     ap.add_argument("--release-file", required=True, help="build.sh 生成的同名 .release 戳文件")
-    ap.add_argument("--tag", required=True, help="Release 标签，例如 v25.12.6-r25")
+    ap.add_argument("--tag", required=True, help="Release 标签，例如 v25.12.7（OpenWrt 版本号）")
     ap.add_argument("--out", required=True, help="输出的 fw-<branch>.json")
     ap.add_argument("--asset-url", default="", help="主地址（CI 传 GitHub API 资产端点）")
     ap.add_argument("--mirror", action="append", default=[], help="额外备用地址，可多次")

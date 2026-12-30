@@ -9,8 +9,8 @@
 
 用法：
   python3 tools/gen-pages.py --out site \
-      --release releases:25.12=v1-25.12.6=dist/r8500-25.12-releases \
-      --release minimal:25.12=v1-25.12.6-minimal=dist/r8500-25.12-minimal \
+      --release releases:25.12=v25.12.7=dist/r8500-25.12-releases \
+      --release minimal:25.12=v25.12.7=dist/r8500-25.12-minimal \
       --manifest site/fw-25.12.json --manifest site/fw-24.10.json
 """
 import argparse
@@ -84,7 +84,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True)
     ap.add_argument("--release", action="append", default=[],
-                    help="branch=tag=目录，例如 25.12=v25.12.6-r25=images/25.12.6；可多次")
+                    help="[channel:]branch=tag=目录，例如 releases:25.12=v25.12.7=images/25.12.7；可多次")
     ap.add_argument("--manifest", action="append", default=[], help="fw-<branch>.json，可多次")
     ap.add_argument("--no-mirror", action="store_true", help="不把 .chk 复制进 Pages（省空间）")
     a = ap.parse_args()
