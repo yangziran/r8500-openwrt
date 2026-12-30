@@ -13,16 +13,21 @@ name: Release R8500
 #   * 仓库是 public（Releases 资产需要不登录就能下载）
 #   * Secret BLOB_PASSPHRASE = 解开 blobs.tar.gz.gpg 的口令
 #   * Pages 已开启且 Source = GitHub Actions
-#   * suffix 与 package/r8500-defaults/Makefile 的 PKG_RELEASE 一致；同 tag 重复发布
-#     会因 tag 已存在而失败，先删旧 Release。
+#
+# 版本号规则（2026-12-30 定）：
+#   * 首发跟 OpenWrt 版本号：tag / 固件 R8500_RELEASE / Release tag 均为 v<OpenWrt版本>，
+#     例如 v25.12.7（只编 25.12 分支的 OpenWrt v25.12.7；v24.10.8 同理只编 24.10 分支）。
+#   * 重发不加后缀：删除已存在的同名 Release 再用同一版本号重建（git tag 保留不动）。
+#     OTA 不比较版本字符串，而是比较 BUILD_DATE（每次构建的 epoch 秒），新构建时间戳
+#     大于已安装版本即会提示升级；重建后清单里的资产 URL / sha256 也会一并刷新。
+#   * snapshots 滚动开发版不进正式 Release，单独发 snap-<branch>-<date>。
 #
 # 触发：
-#   * 推 tag 自动发布，固件版本号用**语义化版本**（如 v1.0.1）：一次编译
-#     24.10 + 25.12 双分支 × releases / minimal 四变体，产出**一个合并
-#     Release**（tag 即 v1.0.1，全部变体资产 + 源码归档集中一处；minimal
-#     资产文件名带 -minimal 中缀防同名撞车）。
-#     snapshots 滚动开发版不进合并 Release，仍单独发 snap-<branch>-<date>。
-#   * 手动：Actions → Release R8500 → Run workflow，可选分支 / 版本号 / 通道。
+#   * 推 tag 自动发布：tag 形如 v25.12.7 / v24.10.8（OpenWrt 点版本 tag），自动只编对应
+#     分支 × releases / minimal 通道。
+#   * 手动重发 / 自定义：Actions → Release R8500 → Run workflow：
+#     - 重发同名版本：version 填同一个 v25.12.7（branch 选对应分支或 both 均可）即可自动
+#       删旧 Release 重建；若源码有改动，基于 main 分支触发即可。
 
 on:
   push:
@@ -36,9 +41,9 @@ on:
         options: ['both', '25.12', '24.10']
         default: 'both'
       version:
-        description: '固件版本号，例如 v1.0.0（语义化版本）'
+        description: 'OpenWrt 版本 tag，如 v25.12.7（编译同名源码；重发填同名会删旧 Release 重建）'
         required: true
-        default: 'v1.0.0'
+        default: 'v25.12.7'
       channels:
         description: '发布哪些通道'
         type: choice
@@ -75,9 +80,11 @@ jobs:
     outputs:
       matrix: ${{ steps.cfg.outputs.matrix }}
       fwver: ${{ steps.cfg.outputs.fwver }}
+      owrt_version: ${{ steps.cfg.outputs.owrt_version }}
       latest: ${{ steps.cfg.outputs.latest }}
     steps:
-      # 手动触发用输入值；推 tag 触发时 inputs 为空，从 tag 名解析版本号与分支
+      # 手动触发用 version 输入；推 tag 触发时 inputs 为空，tag 即 OpenWrt 点版本 tag（如 v25.12.7）。
+      # 固件版本号始终等于编译的 OpenWrt tag（FWVER = owrt_version），不会出现名字和源码错位。
       - id: cfg
         env:
           IN_VERSION: ${{ inputs.version }}
@@ -88,29 +95,35 @@ jobs:
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
           if [ -n "$IN_VERSION" ]; then
-            # 手动触发
-            fwver="$IN_VERSION"
-            latest="$IN_LATEST"
+            fwver=$(printf %s "$IN_VERSION" | sed -nE 's/^(v(24|25)\.[0-9]+\.[0-9]+)$/\1/p')
+            [ -n "$fwver" ] || {
+              echo "::error::version 须为 OpenWrt 点版本 tag（如 v25.12.7 / v24.10.8，不带 -1 等后缀），实际：$IN_VERSION"
+              exit 1; }
+            case "$fwver" in v25.*) ob="25.12" ;; v24.*) ob="24.10" ;; esac
             case "$IN_BRANCH" in
-              25.12|24.10) branches="\"$IN_BRANCH\"" ;;
-              *)           branches='["25.12","24.10"]' ;;
+              both) branches="[\"$ob\"]" ;;
+              "$ob") branches="[\"$ob\"]" ;;
+              *) echo "::error::$fwver 属于分支 $ob，与所选 branch=$IN_BRANCH 不一致"; exit 1 ;;
             esac
+            latest="$IN_LATEST"
             case "$IN_CHANNELS" in
               releases)         channels='["releases"]' ;;
               releases+minimal) channels='["releases","minimal"]' ;;
               *)                channels='["releases","minimal","snapshots"]' ;;
             esac
           else
-            # tag 触发：推 v<semver> 一次发双分支（单一合并 Release）
-            fwver=$(printf %s "$tag" | sed -nE 's/^(v[0-9]+(\.[0-9]+)*)$/\1/p')
+            # tag 触发：tag 即 OpenWrt 点版本号（如 v25.12.7），只编对应分支
+            fwver=$(printf %s "$tag" | sed -nE 's/^(v(24|25)\.[0-9]+\.[0-9]+)$/\1/p')
             [ -n "$fwver" ] || {
-              echo "::error::tag 名须为语义化版本（如 v1.0.1），实际：$tag"
+              echo "::error::tag 名须为 OpenWrt 点版本号（如 v25.12.7 / v24.10.8），实际：$tag"
               exit 1; }
-            branches='["25.12","24.10"]'
+            case "$fwver" in v25.*) b="25.12" ;; v24.*) b="24.10" ;; esac
+            branches="[\"$b\"]"
             channels='["releases","minimal"]'
             latest="25.12"     # latest 只给 25.12；24.10 的 Release 不标记 latest
-            echo "::notice::tag 触发：fwver=$fwver branches=$branches latest=$latest"
           fi
+          owrt_version="$fwver"
+          echo "::notice::计划：fwver=$fwver owrt_version=$owrt_version branches=$branches channels=$channels latest=$latest"
           python3 - "$branches" "$channels" <<'PY' >> "$GITHUB_OUTPUT"
           import json, sys
           branches, channels = json.loads(sys.argv[1]), json.loads(sys.argv[2])
@@ -128,6 +141,7 @@ jobs:
           print("matrix=" + json.dumps(m))
           PY
           echo "fwver=$fwver" >> "$GITHUB_OUTPUT"
+          echo "owrt_version=$owrt_version" >> "$GITHUB_OUTPUT"
           echo "latest=$latest" >> "$GITHUB_OUTPUT"
 
   build:
@@ -255,6 +269,7 @@ jobs:
           OTA_URL: ${{ matrix.ota }}
           BUILD_DATE: ${{ steps.stamp.outputs.date }}
           FWVER: ${{ needs.setup.outputs.fwver }}
+          VERSION: ${{ needs.setup.outputs.owrt_version }}
         run: |
           set -euo pipefail
           git config --global user.name 'actions'
@@ -380,8 +395,11 @@ jobs:
           done
           if [ -s variants.md ]; then
             cat > notes.md <<EOF
-          R8500 自构建固件 ${FWVER}：OpenWrt 双分支（24.10 / 25.12）× releases / minimal 通道，
-          **一个版本一个 Release**——全部变体资产与源码归档集中于此。通用版：不含任何个人信息。
+          R8500 自构建固件 **${FWVER}**（对应上游版本见下表变体与文件名），通用版，不含个人信息。
+
+          本项目的版本号规则：**首发跟 OpenWrt 版本号**；同版本需要重发时**不加后缀，直接删除
+          旧 Release 后用同一版本号重发**。因此同名版本若被重发过，请以下表中的构建时间与
+          sha256 为准；OTA 按构建时间（\`BUILD_DATE\`）判断是否为新版本。
 
           ## 变体
           EOF
@@ -418,9 +436,42 @@ jobs:
               done < ota.list
             fi
           fi
+          # OTA 防倒退保护：若线上清单的 build_date 比本次构建更新（例如已发过 25.12.7
+          # 后又重编旧 tag 25.12.6），保留线上较新的 OTA 清单，不把升级通道指回旧版本。
+          # 放在下面拉取保留清单的循环之前执行，此时 site/ 里只有本次生成的清单。
+          for f in site/fw-*.json; do
+            [ -f "$f" ] || continue
+            mf=$(basename "$f")
+            if curl -fsSL "https://yangziran.github.io/r8500-openwrt/$mf" -o "$f.live" 2>/dev/null; then
+              if python3 - "$f" "$f.live" <<'PYGUARD'
+          import json, sys
+          a = json.load(open(sys.argv[1]))["netgear,r8500"][0]
+          b = json.load(open(sys.argv[2]))["netgear,r8500"][0]
+          sys.exit(0 if int(b.get("build_date", 0)) > int(a.get("build_date", 0)) else 1)
+          PYGUARD
+              then
+                echo "::warning::线上 $mf 的 build_date 比本次构建更新，保留线上清单（本次不更新该 OTA 通道）"
+                cp "$f.live" "$f"
+              fi
+            fi
+            rm -f "$f.live"
+          done
+          # 只发一个分支时，deploy-pages 会整站替换：先把线上已有、本次未重新生成的
+          # fw-*.json 拉回来放进 site/，避免另一分支的 OTA 清单变成 404。
+          for mf in fw-25.12.json fw-24.10.json fw-snap-25.12.json fw-snap-24.10.json; do
+            if [ ! -f "site/$mf" ]; then
+              if curl -fsSL "https://yangziran.github.io/r8500-openwrt/$mf" -o "site/$mf.tmp"; then
+                mv "site/$mf.tmp" "site/$mf"
+                echo "==> 保留线上已有清单：$mf"
+              else
+                rm -f "site/$mf.tmp"
+              fi
+            fi
+          done
           # 下载站必须一次性生成：循环里逐目录调用 gen-pages 会互相覆盖
           # index.html，最后只剩字母序最后的通道（v1/v2 的页面都因此只显示了
           # 25.12 正式版，24.10 与 minimal 的下载区丢失）。
+          # gen-pages.py 会把保留的历史清单也渲染进下载区（标注“本次未更新”）。
           python3 tools/gen-pages.py --out site $GEN_ARGS
           ls -la site site/dl/* 2>/dev/null || true
 

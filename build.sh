@@ -19,8 +19,8 @@
 #   GH_PROXY=<prefix>|none   accelerator for the git-clone fallback of feed fetches
 #   FRESH=1                  make clean first: rebuild the kernel and every package from
 #                            source (toolchain kept), for release-grade images
-#   FWVER=v1                 firmware version written to /etc/r8500-release; the release
-#                            workflow passes the tag's v<N> (default: r<PKG_RELEASE>)
+#   FWVER=v25.12.7           firmware version written to /etc/r8500-release; the release
+#                            workflow passes the tag (default: $VERSION, i.e. OpenWrt tag)
 #   GOPROXY=<url>            Go module proxy (default goproxy.cn; releases' toolchains
 #                            are too old for rolling Go packages, see GOTOOLCHAIN below)
 #
@@ -106,9 +106,9 @@ OTA_URL="${OTA_URL:-}"
 BUILD_DATE="${BUILD_DATE:-$(date +%s)}"
 case "$OTA_URL" in ''|http://*|https://*) ;; *) echo "OTA_URL must be an http(s) URL" >&2; exit 1 ;; esac
 case "$BUILD_DATE" in ''|*[!0-9]*) echo "BUILD_DATE must be epoch seconds" >&2; exit 1 ;; esac
-# 固件版本号：本地构建沿用 r8500-defaults 包的内部构建号（r25…）；公开发布时
-# 工作流传入 FWVER（v1、v2…），镜像自报的版本与 Release tag 用同一个编号。
-R8500_RELEASE="${FWVER:-r$(sed -n 's/^PKG_RELEASE:=//p' "$ROOT/package/r8500-defaults/Makefile")}"
+# 固件版本号：默认直接用 OpenWrt 版本号（$VERSION，如 v25.12.7）；CI 可通过 FWVER 指定。
+# 发布规则：首发跟 OpenWrt 版本号；同名重发删除旧 Release 再发（OTA 靠 BUILD_DATE 递增识别）。
+R8500_RELEASE="${FWVER:-$VERSION}"
 
 # Third-party software (passwall stack, mosdns, argon, small tools from
 # cooluc's build). THIRD_PARTY=0 skips the feeds and the package list.

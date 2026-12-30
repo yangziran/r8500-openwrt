@@ -164,20 +164,22 @@ FRESH=1 bash build.sh
 
 - **push 自动跑 check**：`CHECK_ONLY` 验证 defconfig 能保住 R8500 profile 与本地包，
   不编译，约 10 分钟。
-- **手动跑 Release**：Actions → Release R8500 → Run workflow
-  - `branch`：`both` / `25.12` / `24.10`（发布哪些分支）；
-  - `version`：固件版本号（如 `v2`）；
+- **版本号规则**：**首发跟 OpenWrt 版本号**（如 `v25.12.7`），**重发不加后缀，直接删除旧 Release
+  用同一版本号重发**（git tag 保留不动）。同名重发后新旧包区分看构建时间与 sha256；OTA 按
+  `BUILD_DATE`（epoch 秒）递增判断，不受同名影响。
+- **手动跑 Release（也是重发的推荐入口）**：Actions → Release R8500 → Run workflow
+  - `version`：OpenWrt 版本 tag（如 `v25.12.7`），会编译同名的 OpenWrt 源码并作为固件版本号；
+    重发就填同一个 `v25.12.7`（只接受 `v24.x.x` / `v25.x.x` 格式，不带 `-1` 等后缀）；
+  - `branch`：`both` / `25.12` / `24.10`（`both` 会自动按 `version` 收窄到它所属的分支）；
   - `channels`：`releases` / `releases+minimal` / `releases+minimal+snapshots`；
   - `latest`：哪个分支的 Release 标记为 latest。
-  按通道 × 分支并行编译，自动建**一个合并 Release**（同名会先删再建，可安全
-  重跑）、生成在线升级清单、发布 Pages 下载站。
-- **推 tag 自动发布**：固件版本号用**语义化版本**（首个公开基线即 `v1.0.0`；
-  此前的 v1–v4 为早期不规范编号）——推 `v1.0.1` 一个 run 编译 24.10 与
-  25.12 两个分支 × releases / minimal 四变体，产出**一个合并 Release**
-  （tag 即 `v1.0.1`，全部变体资产与源码归档集中一处，minimal 资产文件名带
-  `-minimal` 中缀防同名撞车）。tag 触发通道固定 `releases+minimal`，合并
-  Release 标 latest；snapshots 滚动开发版不进合并 Release，单独发
-  `snap-<branch>-<date>`，需要时走手动触发。
+  改了代码要重发同名版本时：先把代码合到 `main`，再用 `Run workflow`（基于 `main`）填相同 `version` 即可；
+  只重跑不改代码时直接重跑或手动触发均可。构建完成后自动删旧 Release 重建、刷新 OTA 清单与 Pages
+  下载页（未重新构建分支的 `fw-*.json` 会保留在站内，不会被整站部署抹掉）。
+- **推 tag 自动发布**：推 OpenWrt 点版本 tag（如 `v25.12.7`，不支持 `-1` 之类后缀——同名重发请走手动触发），
+  只编译该 tag 对应的分支（`v25.*` → `25.12`，`v24.*` → `24.10`）的对应 OpenWrt 源码，通道固定
+  `releases+minimal`。`25.12` 的 Release 标 latest，`24.10` 不标；若同名 Release 已存在会先删再建。
+  snapshots 滚动开发版单独发 `snap-<branch>-<date>`，需要时走手动触发。
 
 ### 关于专有无线固件（blob）
 

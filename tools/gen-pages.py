@@ -18,6 +18,7 @@ import hashlib
 import html
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -153,6 +154,47 @@ def main():
             shutil.copyfile(m, dst)
         mans.append(os.path.basename(m))
 
+    # 只发布部分分支时，release.yml 会把线上未重建的 fw-*.json 保留到 site/ 里；
+    # 这里把它们也渲染进下载区（标注“本次未更新”），避免下载页只剩本次发布的分支。
+    fresh = set(mans)
+    for fn in sorted(os.listdir(a.out)):
+        if not fn.startswith("fw-") or not fn.endswith(".json") or fn in fresh:
+            continue
+        if fn.startswith("fw-snap-") and fn[len("fw-snap-"):-len(".json")] in ("24.10", "25.12"):
+            channel, branch = "snapshots", fn[len("fw-snap-"):-len(".json")]
+        elif fn[3:-len(".json")] in ("24.10", "25.12"):
+            channel, branch = "releases", fn[3:-len(".json")]
+        else:
+            continue
+        try:
+            doc = json.load(open(os.path.join(a.out, fn), encoding="utf-8"))
+            entry = (doc.get("netgear,r8500") or [{}])[0]
+        except Exception:
+            continue
+        bd = str(entry.get("build_date", ""))
+        h = str(entry.get("sha256sum", ""))
+        stamp_txt = ""
+        if bd.isdigit() and int(bd) > 0:
+            stamp_txt = "构建时间 <code>%s</code>（epoch %s）" % (
+                time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(int(bd))), bd)
+        tag, fname, browser_url = "", "", ""
+        for u in entry.get("mirror", []) + ([entry.get("url", "")] if entry.get("url") else []):
+            m_dl = re.search(r"/releases/download/([^/]+)/([^/?#]+)", u)
+            if m_dl and not tag:
+                tag, fname, browser_url = m_dl.group(1), m_dl.group(2), u
+            elif not fname and "/dl/" in u:
+                fname = u.rsplit("/", 1)[-1]
+        links = ["在线升级清单 <a href=\"%s\"%s>%s</a>" % (html.escape(fn), EXT, html.escape(fn))]
+        if tag:
+            links.append(ext_link("https://github.com/%s/%s/releases/tag/%s" % (OWNER, REPO, tag), "Release 页面"))
+        if browser_url:
+            links.append(ext_link(browser_url, "下载镜像（.chk）"))
+        sections.setdefault(channel, []).append(
+            "<h3>OpenWrt %s <span class=\"small\">（本次未重新构建，沿用线上已有版本）</span></h3>\n"
+            "<p>%s　·　%s</p>\n"
+            "<p class=\"small\">sha256（前 16 位）：<code>%s</code></p>"
+            % (html.escape(branch), stamp_txt, "　·　".join(links), html.escape(h[:16])))
+
     body_sections = []
     for ch in CHANNEL_ORDER:
         if ch not in sections:
@@ -165,7 +207,7 @@ def main():
         "<tr><td><b>正式版 Releases</b></td><td>基于 OpenWrt 最新 Releases tag 与软件包编译，含全部第三方软件（推荐）</td><td>✅</td></tr>"
         "<tr><td><b>轻量版 Minimal</b></td><td>同一 tag，无第三方插件；约 18–20 MiB，小于 nmrpflash 的 32 MiB 上限，救砖时可直接刷</td><td>❌（手动刷机）</td></tr>"
         "<tr><td><b>开发版 Snapshots</b></td><td>基于 openwrt-24.10 / 25.12 分支尖端编译，未真机回归，谨慎刷入（默认不发布）</td><td>✅</td></tr></table>"
-        "<p class=\"small\">每个通道都有 OpenWrt 24.10（内核 6.6）与 25.12（内核 6.12）两个分支的镜像；"
+        "<p class=\"small\">镜像按 OpenWrt 分支（24.10 内核 6.6 / 25.12 内核 6.12）区分；"
         "按当前运行的分支选择，不跨分支升级。</p>")
 
     page = """<!DOCTYPE html>
