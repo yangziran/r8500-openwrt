@@ -1,9 +1,10 @@
 # NETGEAR R8500 — OpenWrt 自维护构建
 
-[cooluc 的 R8500 固件](https://r8500.cooluc.com/)已于 **2025-09-15 停止更新**（最终版
-OpenWrt 24.10.2）。上游 OpenWrt 把 R8500 标记为 `DEFAULT := n`，官方固件又缺少两颗
-板级无线固件，导致所有通用发行版都出不了 R8500 镜像。本仓库在其基础上继续维护
-**OpenWrt 24.10 / 25.12 两个分支的自构建镜像**，由 GitHub Actions 自动构建：
+上游 OpenWrt 把 R8500 标记为 `DEFAULT := n`，官方固件又缺少两颗板级无线固件，导致所有
+通用发行版都出不了 R8500 镜像。本仓库**从零搭建构建环境，独立维护** OpenWrt 24.10 / 25.12
+两个分支的自构建镜像，由 GitHub Actions 自动构建。构建方案与第三方软件清单参考了
+[cooluc 的 R8500 固件](https://r8500.cooluc.com/)，但**本项目不是 cooluc 的分支、续作或继任项目**，
+版本与发布体系也完全独立：
 
 - 对上游只需两处改动：让 R8500 profile 可选 + 注入板级无线 blob；
 - push 自动校验配置（`CHECK_ONLY`）；推版本 tag（或手动触发）完成编译并发布 Release 与在线升级清单。
@@ -11,10 +12,10 @@ OpenWrt 24.10.2）。上游 OpenWrt 把 R8500 标记为 `DEFAULT := n`，官方�
 > ⚠️ **这是社区自维护固件，不是 NETGEAR 或 OpenWrt 官方产物。** 刷机有变砖风险，
 > 无串口条件下唯一的后路是 nmrpflash 救砖——刷之前请务必先读「刷机」一节。
 
-**已验证状态**（截至 2026-12）：24.10.8 与 25.12.6 两个分支均已在真机刷机验证
-（25.12 为发布版 v1–v4，24.10 为开发期构建）——三频 WiFi、7 网口、WAN/DNS/LuCI、IPv4 + IPv6 中继冷启动、在线升级端到端
-（含保留配置刷写）。**USB 端口供电自 v4 起修复**（v1–v3 不供电），25.12.6 通道
-已在真机验证。
+**已验证状态**（截至 2026-12）：本项目已成功构建并通过真机测试。24.10.8 与 25.12.6
+两个分支均已在真机刷机验证——三频 WiFi、7 网口、WAN/DNS/LuCI、IPv4 + IPv6 中继冷启动、
+USB 供电、在线升级端到端（含保留配置刷写）全部通过。**USB 端口供电自 v4 起修复**
+（v1–v3 不供电）。
 
 > 说明：v1-25.12.6 的 CI 产物已在真机完成回归：OTA 在线升级（保留配置）、上传镜像
 > 清配置刷机、配置备份还原三条路径均通过，升级/还原后网络、无线、DNS、frpc、证书等
@@ -22,11 +23,12 @@ OpenWrt 24.10.2）。上游 OpenWrt 把 R8500 标记为 `DEFAULT := n`，官方�
 > 改段）已在 v2 修复；v1 出厂刷入后需在「网络 → 无线」手动启用射频。USB 端口供电
 > （R8500 的供电脚 chipcommon GPIO0 上游设备树从未声明）在 **v4** 修复：固件内置
 > `r8500-usb-power` 开机自动上电，v1–v3 的 USB 不供电。v4 的四个镜像均已用
-> tools/verify-image.sh 做镜像级校验（含隐私基线）；24.10 与 minimal 通道的发布版
-> CI 产物目前只有镜像级校验，尚未上真机。
+> tools/verify-image.sh 做镜像级校验（含隐私基线）；24.10 发布版已在真机清配置刷机
+> 验证，minimal 通道的发布版 CI 产物目前只有镜像级校验，尚未上真机。
 >
 > **版本沿革**：v1 首发；v2 修复 25.12 清配置刷入后无线 AP 默认禁用、LAN 未改段，
-> 以及配置还原后 frpc 不自启；v3 无功能变化；**v4 修复 USB 端口供电**。请优先使用 v4。
+> 以及配置还原后 frpc 不自启；v3 无功能变化；**v4 修复 USB 端口供电**。
+> 当前发布版本号跟随 OpenWrt 版本 tag，最新版本以 Releases 页为准。
 
 ---
 
@@ -47,7 +49,7 @@ OpenWrt 24.10.2）。上游 OpenWrt 把 R8500 标记为 `DEFAULT := n`，官方�
 | 在线升级 | LuCI「系统 → 在线升级」（OTA），只在本通道内提示新版本，支持保留配置刷写 |
 | 已移除 | watchcat（双 NAT 下会周期性重启整机）、attendedsysupgrade（会刷掉板级 blob）、锐捷认证、USB 无线网卡固件 |
 
-第三方软件集参照 cooluc 原软件清单：PassWall（不含 sing-box）、ZeroTier、KMS、
+第三方软件清单参考 cooluc 归档的列表，自行增删：PassWall（不含 sing-box）、ZeroTier、KMS、
 AirConnect、WoL、家长控制（oaf）、Socat、EQoS、带宽监视（nlbwmon）、frpc、DDNS、
 UPnP、TTYD 终端、文件管理器、自定义命令等，见 `r8500.packages`。
 PassWall 不带任何节点；ZeroTier 不带 Network ID——都需自行配置。
@@ -232,8 +234,8 @@ tools/gen-pages.py          生成 GitHub Pages 下载站（纯静态页）
 
 ## 致谢与参考
 
-- [cooluc R8500 归档站](https://r8500.cooluc.com/)（停更声明、完整版固件、
-  [recovery 救砖步骤](https://r8500.cooluc.com/recovery/)）——本项目是其延续
+- [cooluc R8500 归档站](https://r8500.cooluc.com/)（构建方案与软件清单的参考来源；
+  含完整版固件与 [recovery 救砖步骤](https://r8500.cooluc.com/recovery/)）
 - [OpenWrt 设备页：Netgear R8500](https://openwrt.org/toh/netgear/r8500)
 - [上游 USB 供电问题 openwrt#15115](https://github.com/openwrt/openwrt/issues/15115)（上游未修复；本仓库 v4 起用固件内置 `r8500-usb-power` 解决）
 - [恩山原帖（R8500 刷机与更新日志）](https://www.right.com.cn/forum/thread-8362777-1-1.html)

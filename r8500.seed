@@ -54,7 +54,7 @@ CONFIG_PACKAGE_luci-app-package-manager=y
 # ZeroTier 守护进程在官方 packages feed（LuCI 界面来自第三方 feed，见 r8500.packages）
 CONFIG_PACKAGE_zerotier=y
 
-# 内核增强（cooluc 同款）：BTF 类型信息 + ftrace，oaf/追踪工具依赖
+# 内核增强（参考 cooluc 的配置）：BTF 类型信息 + ftrace，oaf/追踪工具依赖
 # 注意 REDUCED 默认 y 会卡死 BTF 的 depends，必须显式关闭
 # CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
 CONFIG_KERNEL_DEBUG_INFO=y
@@ -62,7 +62,7 @@ CONFIG_KERNEL_DEBUG_INFO_BTF=y
 CONFIG_KERNEL_DEBUG_INFO_BTF_MODULES=y
 CONFIG_KERNEL_FTRACE=y
 
-# Web 服务器换成 nginx（cooluc 同款）：官方 luci-nginx 套件，PKG_PROVIDES:=luci-ssl-nginx
+# Web 服务器用 nginx（参考 cooluc 的选择）：官方 luci-nginx 套件，PKG_PROVIDES:=luci-ssl-nginx
 # CONFIG_PACKAGE_luci is not set
 CONFIG_PACKAGE_luci-nginx=y
 
@@ -75,7 +75,7 @@ CONFIG_PACKAGE_zram-swap=y
 # CONFIG_PACKAGE_dnsmasq is not set
 CONFIG_PACKAGE_dnsmasq-full=y
 
-# 瘦身：cooluc 同款不含 sing-box（协议子集由 xray 覆盖），省 ~15MB 安装包
+# 瘦身：参考 cooluc 的做法不含 sing-box（协议子集由 xray 覆盖），省 ~15MB 安装包
 # CONFIG_PACKAGE_luci-app-passwall_INCLUDE_SingBox is not set
 
 # Wireless: blobs come from our local package/r8500-firmware. DEVICE_PACKAGES

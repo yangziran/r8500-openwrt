@@ -5,7 +5,7 @@
 #   luci-app-zerotier             -> zerotier_luci (zhengmz/luci-app-zerotier)
 #
 # 构建时逐个检查 feed 里是否存在：不存在的自动跳过并打印，不中断构建。
-# 参照 cooluc 固件（https://r8500.cooluc.com/）的第三方应用。剔除清单（含原因）
+# 第三方软件参考 cooluc 归档固件（https://r8500.cooluc.com/）的列表并自行增删。剔除清单（含原因）
 # 见 build.sh 的冗余清理段与 README 9.2；oaf 已在 24.10/25.12 两版验证可编译。
 
 # --- 代理 / DNS ---

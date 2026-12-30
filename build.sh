@@ -110,8 +110,8 @@ case "$BUILD_DATE" in ''|*[!0-9]*) echo "BUILD_DATE must be epoch seconds" >&2; 
 # 发布规则：首发跟 OpenWrt 版本号；同名重发删除旧 Release 再发（OTA 靠 BUILD_DATE 递增识别）。
 R8500_RELEASE="${FWVER:-$VERSION}"
 
-# Third-party software (passwall stack, mosdns, argon, small tools from
-# cooluc's build). THIRD_PARTY=0 skips the feeds and the package list.
+# Third-party software (passwall stack, mosdns, argon, small tools; selection
+# informed by cooluc's published package list). THIRD_PARTY=0 skips the feeds and the package list.
 THIRD_PARTY="${THIRD_PARTY:-1}"
 case "$THIRD_PARTY" in 0|1) ;; *) echo "THIRD_PARTY must be 0 or 1" >&2; exit 1 ;; esac
 
@@ -890,7 +890,7 @@ fi
 echo "==> make download"
 make -j"$JOBS" download || { echo "    parallel download failed, retrying serially"; make -j1 download V=s; }
 echo "==> make world (this takes a while)"
-# IGNORE_ERRORS="n m": same trick cooluc/sbwml uses - a broken non-critical
+# IGNORE_ERRORS="n m": technique borrowed from cooluc/sbwml - a broken non-critical
 # feed package fails that package only instead of aborting the whole world
 # build. Core assertions after defconfig still guarantee what we require;
 # a post-build manifest check below catches anything that silently vanished.
