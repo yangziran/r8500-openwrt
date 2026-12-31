@@ -86,6 +86,29 @@ with tempfile.TemporaryDirectory(prefix="r8500-verify-") as td:
         check(ngx_mod.is_file() and b"r8500-ubus-hardening" in ngx_mod.read_bytes(),
               "nginx-mod-ubus 模块含 r8500-ubus-hardening 加固标记")
 
+    # ddns-scripts GHSA-69pg-g68q-w734: crafted DNS TXT could run shell commands
+    # as root via eval when drill / bind-host / knot-host is installed. We keep
+    # `drill` and fix ddns-scripts itself (24.10/25.12.6 backport; 25.12.7 upstream).
+    if "ddns-scripts" in pkgs:
+        ddnss = out / "usr/lib/ddns/dynamic_dns_functions.sh"
+        dtxt = ddnss.read_text(errors="replace") if ddnss.is_file() else ""
+        safe_eval = r'eval "$1=\"\$__DATA\"'
+        bad_patterns = [r'eval "$1=\"$__DATA\"', r'eval "$1=\"$data\"',
+                        r'eval "$1=\"$REGISTERED_IP\"', '{print $5; exit}',
+                        '/has/ {print $2; exit}']
+        check(bool(dtxt) and safe_eval in dtxt,
+              "ddns-scripts 使用安全 eval 赋值（不展开 DNS 文本）")
+        check(not any(b in dtxt for b in bad_patterns),
+              "ddns-scripts 无未校验 DNS 输出进入 eval")
+        dver = pkgs["ddns-scripts"]
+        if dver.startswith(("2.8.2-r65", "2.8.4-r9")):
+            check("r8500-ddns-ip-validation" in dtxt,
+                  "ddns-scripts 含 r8500-ddns-ip-validation 回移植标记")
+        else:
+            m = re.match(r"2\.8\.7-r(\d+)", dver)
+            check(bool(m) and int(m.group(1)) >= 2,
+                  f"ddns-scripts 为上游已修复版本（{dver}，>= 2.8.7-r2）")
+
     curated = [l.strip() for l in (root / "r8500.packages").read_text().splitlines()
                if l.strip() and not l.startswith("#")]
     third_party_daemons = ["mosdns", "vlmcsd", "zerotier", "appfilter", "kmod-oaf",

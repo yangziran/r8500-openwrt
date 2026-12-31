@@ -6,8 +6,8 @@
 #   *-squashfs.trx   same image with the 58-byte NETGEAR header stripped -
 #                    sysupgrade, mtd write, CFE TFTP
 #
-#   BRANCH=24.10  (default)  stable line
-#   BRANCH=25.12             experimental, still produces a flashable .chk
+#   BRANCH=25.12  (default)  current release branch
+#   BRANCH=24.10             maintenance-only branch (security/defect fixes)
 #   MODE=flash|initramfs     initramfs = RAM-only image (requires serial + CFE)
 #   CHECK_ONLY=1   ALLOW_FLASH=1   VERSION=v24.10.8   SRC=...   JOBS=8
 #   SEED=/path/to/seed       (CI can append CONFIG_CCACHE=y to a seed copy)
@@ -44,12 +44,12 @@ EOT
 esac
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-BRANCH="${BRANCH:-24.10}"
+BRANCH="${BRANCH:-25.12}"
 case "$BRANCH" in
   24.10)
-    DEF_VERSION=v24.10.8; DEF_SRC="$ROOT/openwrt";     DEF_MODE=flash; TAG= ;;
+    DEF_VERSION=v24.10.8; DEF_SRC="$ROOT/openwrt";     DEF_MODE=flash; TAG=" (maintenance)" ;;
   25.12)
-    DEF_VERSION=v25.12.6; DEF_SRC="$ROOT/openwrt-2512"; DEF_MODE=flash; TAG=" (EXPERIMENTAL)" ;;
+    DEF_VERSION=v25.12.7; DEF_SRC="$ROOT/openwrt-2512-7"; DEF_MODE=flash; TAG= ;;
   *) echo "BRANCH must be 24.10 or 25.12" >&2; exit 1 ;;
 esac
 
@@ -166,12 +166,13 @@ EOT
 
 if [ "$BRANCH" = 25.12 ]; then
   cat <<'EOT'
-    Verified identical to 24.10: R8500 device definition, DEFAULT := n,
-    upstream DTS, USB PHY modules, 4366 firmware packages, and the
-    sysupgrade rule "netgear,r8500 -> chk U12H334T00_NETGEAR".
-    Hardware-verified 2026-11-30: base image flashes and boots with
-    working tri-band WiFi. The extended build (third-party apps, nginx,
-    oaf, mosdns) has only been verified at image level - see README 8.
+    Current release branch. Verified identical to 24.10: R8500 device
+    definition, DEFAULT := n, upstream DTS, USB PHY modules, 4366
+    firmware packages, and the sysupgrade rule
+    "netgear,r8500 -> chk U12H334T00_NETGEAR".
+    Hardware-verified: tri-band WiFi, USB power, 7 ports,
+    WAN/DNS/frpc/LuCI, IPv6 relay cold-boot, OTA end-to-end.
+    Branch admission policy: see README section 6.
 EOT
 fi
 
@@ -197,7 +198,7 @@ EOT
 fi
 
 # 1. Source tree. The two branches use separate trees so they never pollute
-#    each other. Clone by tag; tags v24.10.8 / v25.12.6 both exist upstream.
+#    each other. Clone by tag; tags v24.10.8 / v25.12.7 both exist upstream.
 #    CHANNEL=snapshots uses the branch tip instead: an existing tree is
 #    fetched + reset to the tip on every run (tracked files only; feeds.local
 #    and the r8500-* package copies are untracked and survive).
@@ -879,6 +880,62 @@ for uh in "$SRC"/build_dir/target-*/nginx-ssl/nginx-*/nginx-mod-ubus/src/ubus_ut
 done
 echo "==> nginx: 应用 nginx-mod-ubus list 加固补丁（包版本目标 nginx-mod-ubus ${NGX_EXPECT_NGXUBUS_VER}）"
 
+# 4e. ddns-scripts GHSA-69pg-g68q-w734 (crafted DNS TXT -> root eval injection
+#     when bind-host / knot-host / drill is installed): applies to ALL channels
+#     and BOTH universal and personal builds. We keep `drill` as a diagnostic
+#     tool and fix the root cause in ddns-scripts instead of removing it.
+#     * 24.10 (2.8.2): minimal backport of upstream f65e2d1 / 38964b2
+#     * 25.12.6 (2.8.4): upstream f65e2d1 backport (plus marker)
+#     * 25.12.7 (2.8.7): upstream ships the fix already; assert & keep as-is
+DDNS_PKG_DIR="$SRC/feeds/packages/net/ddns-scripts"
+DDNS_PATCH_DIR="$ROOT/patches/packages/ddns-scripts"
+DDNS_MK="$DDNS_PKG_DIR/Makefile"
+DDNS_SH="$DDNS_PKG_DIR/files/usr/lib/ddns/dynamic_dns_functions.sh"
+DDNS_PRISTINE_MK="$(git -C "$SRC/feeds/packages" show HEAD:net/ddns-scripts/Makefile)"
+DDNS_PKG_VER=$(printf '%s\n' "$DDNS_PRISTINE_MK" | sed -n 's/^PKG_VERSION:=\([^[:space:]#]*\)$/\1/p' | head -1)
+DDNS_ORIG_REL=$(printf '%s\n' "$DDNS_PRISTINE_MK" | sed -n 's/^PKG_RELEASE:=\([0-9][0-9]*\)$/\1/p' | head -1)
+case "$DDNS_PKG_VER:$DDNS_ORIG_REL" in
+  2.8.2:*) DDNS_PATCH="$DDNS_PATCH_DIR/100-validate-registered-ip-24.10.patch" ;;
+  2.8.4:*) DDNS_PATCH="$DDNS_PATCH_DIR/100-validate-registered-ip-25.12.patch" ;;
+  2.8.7:*) DDNS_PATCH="" ;;
+  *) echo "!! unsupported ddns-scripts version $DDNS_PKG_VER-$DDNS_ORIG_REL" >&2; exit 1 ;;
+esac
+# Always start from pristine git HEAD so repeated builds stay idempotent
+git -C "$SRC/feeds/packages" show HEAD:net/ddns-scripts/Makefile > "$DDNS_MK"
+git -C "$SRC/feeds/packages" show HEAD:net/ddns-scripts/files/usr/lib/ddns/dynamic_dns_functions.sh > "$DDNS_SH"
+DDNS_NEW_REL="$DDNS_ORIG_REL"
+if [ -n "$DDNS_PATCH" ]; then
+  [ -f "$DDNS_PATCH" ] || { echo "!! missing ddns-scripts patch: $DDNS_PATCH" >&2; exit 1; }
+  patch -f -p1 -d "$DDNS_PKG_DIR" < "$DDNS_PATCH" >/dev/null || {
+    echo "!! failed to apply $DDNS_PATCH" >&2; exit 1; }
+  DDNS_NEW_REL=$((DDNS_ORIG_REL + 1))
+  awk -v r="$DDNS_NEW_REL" 'BEGIN{done=0} /^PKG_RELEASE:=[0-9]+$/ && !done {print "PKG_RELEASE:=" r; print "# r8500-ddns-ip-validation release bump"; done=1; next} {print}' "$DDNS_MK" > "$DDNS_MK.tmp" && mv "$DDNS_MK.tmp" "$DDNS_MK"
+fi
+DDNS_EXPECT_VER="${DDNS_PKG_VER}-r${DDNS_NEW_REL}"
+DDNS_PATCHED=0; [ -n "$DDNS_PATCH" ] && DDNS_PATCHED=1
+# Static audit of the shipped script: no unvalidated DNS text may reach eval.
+if grep -qF 'eval "$1=\"$__DATA\"' "$DDNS_SH" \
+   || grep -qF 'eval "$1=\"$data\"' "$DDNS_SH" \
+   || grep -qF 'eval "$1=\"$REGISTERED_IP\"' "$DDNS_SH" \
+   || grep -qF '{print $5; exit}' "$DDNS_SH" \
+   || grep -qF '/has/ {print $2; exit}' "$DDNS_SH"; then
+  echo "!! ddns-scripts 仍有未校验 DNS 输出进入 eval 的代码" >&2
+  exit 1
+fi
+grep -qF 'eval "$1=\"\$__DATA\"' "$DDNS_SH" || {
+  echo "!! ddns-scripts 缺少安全 eval 写法" >&2; exit 1; }
+if [ "$DDNS_PATCHED" = 1 ]; then
+  grep -q 'r8500-ddns-ip-validation' "$DDNS_SH" || {
+    echo "!! ddns-scripts 缺少加固标记" >&2; exit 1; }
+fi
+DDNS_WANT_SHA=$( { cat "$DDNS_MK"; cat "$DDNS_SH"; } | sha256sum | awk '{print $1}' )
+DDNS_STAMP="$SRC/logs/.r8500-ddns-ip-validation.sha"
+if [ "$DDNS_WANT_SHA" != "$(cat "$DDNS_STAMP" 2>/dev/null || true)" ]; then
+  MENU_CLEAN="$MENU_CLEAN package/feeds/packages/ddns-scripts/clean"
+fi
+export DDNS_EXPECT_VER DDNS_WANT_SHA DDNS_PATCHED
+echo "==> ddns-scripts: GHSA-69pg-g68q-w734 加固（目标 ddns-scripts ${DDNS_EXPECT_VER}）"
+
 # A sed-patched package is not necessarily re-prepared by make (seen once:
 # patched sources, stale controller inside the image), so force every package
 # touched in 4b to be rebuilt.
@@ -1011,6 +1068,33 @@ for so in $ngx_root_sos; do
     echo "!! rootfs 的 ngx_http_ubus_module.so 缺少 r8500-ubus-hardening 标记: $so" >&2; exit 1; }
 done
 echo "==> nginx-mod-ubus 加固补丁已确认打进镜像（nginx-mod-ubus ${NGX_EXPECT_NGXUBUS_VER}，.so 标记校验通过）"
+# ddns-scripts GHSA-69pg-g68q-w734 proof: bumped version in manifest AND the
+# installed dynamic_dns_functions.sh has no unvalidated DNS output in eval.
+grep -q "^ddns-scripts - ${DDNS_EXPECT_VER}$" "$mf" || {
+  echo "!! manifest 中 ddns-scripts 不是加固构建版本（期望 ${DDNS_EXPECT_VER}）:" >&2
+  grep '^ddns-scripts - ' "$mf" >&2 || true
+  exit 1
+}
+ddns_root_scripts=$(ls "$SRC"/build_dir/target-*/root*/usr/lib/ddns/dynamic_dns_functions.sh 2>/dev/null || true)
+[ -n "$ddns_root_scripts" ] || { echo "!! rootfs 中找不到 dynamic_dns_functions.sh，无法验证 DDNS 加固" >&2; exit 1; }
+for dds in $ddns_root_scripts; do
+  grep -qF 'eval "$1=\"\$__DATA\"' "$dds" || {
+    echo "!! rootfs 的 dynamic_dns_functions.sh 缺少安全 eval 写法: $dds" >&2; exit 1; }
+  if grep -qF 'eval "$1=\"$__DATA\"' "$dds" \
+     || grep -qF 'eval "$1=\"$data\"' "$dds" \
+     || grep -qF 'eval "$1=\"$REGISTERED_IP\"' "$dds" \
+     || grep -qF '{print $5; exit}' "$dds" \
+     || grep -qF '/has/ {print $2; exit}' "$dds"; then
+    echo "!! rootfs 的 dynamic_dns_functions.sh 仍存在未校验 DNS 输出进入 eval: $dds" >&2
+    exit 1
+  fi
+  if [ "$DDNS_PATCHED" = 1 ]; then
+    grep -q 'r8500-ddns-ip-validation' "$dds" || {
+      echo "!! rootfs 的 dynamic_dns_functions.sh 缺少 r8500-ddns-ip-validation 标记: $dds" >&2
+      exit 1; }
+  fi
+done
+echo "==> ddns-scripts GHSA-69pg-g68q-w734 加固已确认打进镜像（ddns-scripts ${DDNS_EXPECT_VER}）"
 if [ "$CHANNEL" = minimal ]; then
   # minimal 通道：任何第三方 feed 的包都不该出现
   for pkg in luci-app-passwall luci-app-mosdns mosdns luci-theme-argon luci-app-argon-config \

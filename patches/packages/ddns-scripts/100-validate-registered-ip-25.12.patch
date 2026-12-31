@@ -1,0 +1,67 @@
+--- a/files/usr/lib/ddns/dynamic_dns_functions.sh
++++ b/files/usr/lib/ddns/dynamic_dns_functions.sh
+@@ -907,11 +907,11 @@
+ 			;;
+ 		esac
+ 
+ 		# Check if valid IP was found
+ 		if [ -n "$data" ]; then
+-			eval "$1=\"$data\""
++			eval "$1=\"\$data\""
+ 			write_log 7 "Detected IP: $data"
+ 			return 0
+ 		fi
+ 
+ 		[ -n "$LUCI_HELPER" ] && return 1	# no retry if called by LuCI helper script
+@@ -931,10 +931,11 @@
+ 		PID_SLEEP=0
+ 	done
+ 	write_log 12 "Error in 'get_current_ip()' - program coding error"
+ }
+ 
++# r8500-ddns-ip-validation (GHSA-69pg-g68q-w734)
+ get_registered_ip() {
+ 	# $1	Name of Variable to store public IP (REGISTERED_IP)
+ 	# $2	(optional) if set, do not retry on error
+ 	local __CNT=0	# error counter
+ 	local __ERR=255
+@@ -970,11 +971,11 @@
+ 			__ERR=$?
+ 			unset GET_REGISTERED_IP
+ 			if [ $__ERR -eq 0 ] && [ -n "$REGISTERED_IP" ]; then
+ 				write_log 7 "Registered IP '$REGISTERED_IP' detected via provider API"
+ 				[ -z "$IPFILE" ] || echo "$REGISTERED_IP" > "$IPFILE"
+-				eval "$1=\"$REGISTERED_IP\""
++				eval "$1=\"\$REGISTERED_IP\""
+ 				return 0
+ 			else
+ 				write_log 4 "API check failed (error: '$__ERR') - falling back to DNS lookup"
+ 			fi
+ 		fi
+@@ -1060,23 +1061,23 @@
+ 		else
+ 			if [ -n "$BIND_HOST" -o -n "$KNOT_HOST" ]; then
+ 				if [ $is_glue -eq 1 ]; then
+ 					__DATA=$(cat $DATFILE | grep "^$lookup_host" | grep -om1 "$__REGEX" )
+ 				else
+-					__DATA=$(cat $DATFILE | awk -F "address " '/has/ {print $2; exit}' )
++					__DATA=$(awk -F "address " '/has/ {print $2}' $DATFILE | grep -om1 "$__REGEX")
+ 				fi
+ 			elif [ -n "$DRILL" ]; then
+-				__DATA=$(cat $DATFILE | awk '/^'"$lookup_host"'/ {print $5; exit}' )
++				__DATA=$(awk '/^'"$lookup_host"'/ {print $5}' $DATFILE | grep -om1 "$__REGEX")
+ 			elif [ -n "$HOSTIP" ]; then
+ 				__DATA=$(cat $DATFILE | grep -om1 "$__REGEX")
+ 			elif [ -n "$NSLOOKUP" ]; then
+ 				__DATA=$(cat $DATFILE | sed -ne "/^Name:/,\$ { s/^Address[0-9 ]\{0,\}: \($__REGEX\).*$/\\1/p }" )
+ 			fi
+ 			[ -n "$__DATA" ] && {
+ 				write_log 7 "Registered IP '$__DATA' detected"
+ 				[ -z "$IPFILE" ] || echo "$__DATA" > $IPFILE
+-				eval "$1=\"$__DATA\""	# valid data found
++				eval "$1=\"\$__DATA\""	# valid data found
+ 				return 0		# leave here
+ 			}
+ 			write_log 4 "NO valid IP found"
+ 			__ERR=127
+ 		fi
