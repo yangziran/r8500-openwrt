@@ -1038,9 +1038,15 @@ mf=$(ls bin/targets/bcm53xx/generic/*netgear_r8500*.manifest 2>/dev/null | head 
 # build"。并行首轮失败、串行重试成功的包会出现在日志里但仍在 manifest 中，不算；
 # 只点名确实没进最终镜像的。releases 通道不允许静默缺包。
 dropped=""
+pkg_out_dir="bin/targets/bcm53xx/generic/packages"
 for p in $(grep -oE 'ERROR: package/[^ ]+ failed to build' "$BUILD_LOG" 2>/dev/null \
              | sed 's#.*/##; s# failed to build$##' | sort -u); do
-  grep -q "^$p - " "$mf" || dropped="$dropped $p"
+  grep -q "^$p - " "$mf" && continue
+  # 该源码包可能有产物编译成功但未被本镜像安装（如 openssl -> libopenssl3），
+  # 以包仓库目录里是否有同名产物为准，不误报。
+  compgen -G "$pkg_out_dir/${p}-*" >/dev/null 2>&1 && continue
+  compgen -G "$pkg_out_dir/${p}_*" >/dev/null 2>&1 && continue
+  dropped="$dropped $p"
 done
 if [ -n "$dropped" ]; then
   echo "!! 编译失败并被 IGNORE_ERRORS 跳过，镜像里没有这些包:$dropped" >&2
